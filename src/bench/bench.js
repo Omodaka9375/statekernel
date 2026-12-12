@@ -16,31 +16,38 @@ const B1_SUBSCRIBER_COUNT = 10000;
 const B2_MUTATION_COUNT = 100000;
 const B3_DURATION_MS = 10000; // 10s for faster iteration
 const B3_OPS_PER_SEC = 1000;
-const B3_REPS = 3; // median-of-N defeats the single-GC-in-window artifact
+const B3_REPS = 3;
 
 /**
- * Run a B3 variant B3_REPS times, forcing a GC before each repetition, and
- * return the MEDIAN heap delta. A single 10s window is at the mercy of the
- * engine's GC schedule: if a collection fires inside the window,
- * `usedJSHeapSize` resets to its floor and the delta collapses to ~0 (this
- * really happened - two recorded runs each showed a 0 for a DIFFERENT
- * library). The median is robust to at most one poisoned repetition.
+ * Run a B3 variant B3_REPS times and return the MAX over per-rep
+ * "peak heap minus baseline" deltas, sampling `usedJSHeapSize` every 50ms
+ * inside each repetition's window.
  *
- * Every b3 implementation reads its own `initialHeap` at the start of its
- * body, so forcing the GC immediately before the call lands inside its
- * measurement baseline.
+ * Why not a plain end-vs-start delta, median-of-N?
+ * - An engine GC inside the window resets `usedJSHeapSize` to its floor, so
+ *   the final read collapses to ~0 (two recorded runs each showed a 0 for a
+ *   DIFFERENT library). The peak sample still captures the growth that
+ *   happened before the GC.
+ * - Chrome does not decommit grown pages, so after the first repetition the
+ *   heap has permanent headroom: the workload no longer GROWS
+ *   `usedJSHeapSize` and later reps read ~0 (observed: 710/0/0 for one
+ *   library in a single run). The median would pick the 0; the max picks the
+ *   one repetition that actually measured the workload's footprint.
+ *
+ * A forced `gc()` before each rep (needs --expose-gc) puts the baseline at the
+ * floor and makes all reps agree; the max stays correct without the flag.
  *
  * @template {Promise<number>} T
  * @param {() => T} runFn - one full B3 repetition for one library
  * @param {string} label - library name for the console sample log
- * @returns {Promise<number>} median KB delta across repetitions
+ * @returns {Promise<number>} max peak-over-baseline KB delta across reps
  */
 async function medianB3(runFn, label) {
   if (typeof /** @type {any} */ (globalThis).gc !== "function") {
     console.warn(
       "bench: globalThis.gc() unavailable - relaunch Chrome with " +
-        '--js-flags="--expose-gc" for hard B3 numbers. Median-of-3 is still ' +
-        "robust to a single GC hit.",
+        '--js-flags="--expose-gc" for hard B3 numbers (all reps then agree). ' +
+        "Without it, the max over reps stands in for the missing baseline reset.",
     );
   }
 
@@ -48,12 +55,29 @@ async function medianB3(runFn, label) {
   const samples = [];
   for (let i = 0; i < B3_REPS; i++) {
     forceGC();
-    const kb = await runFn();
-    samples.push(kb);
-    console.log(`bench: B3 rep ${i + 1}/${B3_REPS} [${label}] = ${kb.toFixed(2)} KB`);
+    const baseline = usedJSHeapSize();
+
+    // Sample through the whole window: a mid-window engine GC resets the
+    // final read, but the peak retains the growth seen up to that point.
+    let peak = baseline;
+    const sampler = setInterval(() => {
+      const current = usedJSHeapSize();
+      if (current > peak) peak = current;
+    }, 50);
+
+    try {
+      await runFn();
+      const finalRead = usedJSHeapSize();
+      if (finalRead > peak) peak = finalRead;
+    } finally {
+      clearInterval(sampler);
+    }
+
+    const peakDeltaKB = Math.max(0, (peak - baseline) / 1024);
+    samples.push(peakDeltaKB);
+    console.log(`bench: B3 rep ${i + 1}/${B3_REPS} [${label}] = ${peakDeltaKB.toFixed(2)} KB (peak-over-baseline)`);
   }
-  samples.sort((a, b) => a - b);
-  return samples[Math.floor(samples.length / 2)];
+  return Math.max(...samples);
 }
 
 // ============================================================================

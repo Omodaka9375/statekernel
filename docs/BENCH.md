@@ -264,11 +264,17 @@ Measures heap growth (KB) over 10 seconds at 1,000 mutations/second.
   numbers relaunch Chrome with `--js-flags="--expose-gc"` so the bench can force
   a GC before each window (without the flag, `globalThis.gc()` is a no-op and
   the median-of-3 is what protects the numbers)
-- **B3 (since 2026-12-12):** median of 3 repetitions per library, each with a
-  forced GC before its window. A single-window delta is unusable: an engine GC
-  inside the window resets `usedJSHeapSize` to its floor, which produced a 0 KB
-  reading for a DIFFERENT library in each of two recorded runs. Per-rep samples
-  are logged to the console; the median lands in the table.
+- **B3 (methodology v2, 2026-12-12):** 3 repetitions per library; each rep's
+  delta is the PEAK `usedJSHeapSize` sampled every 50ms inside the window minus
+  the post-GC baseline; the reported number is the MAX across reps. Two earlier
+  attempts are known-broken and their numbers are indicative only:
+  a single end-vs-start window collapses to 0 KB when an engine GC fires
+  mid-window, and even median-of-3 with forced GC reads ~0 for ALL libraries in
+  later reps because Chrome keeps grown pages committed (observed 710/0/0 in
+  one run) - the heap stops growing, not the allocations. Peak sampling
+  survives a mid-window GC; the max survives the missing baseline reset when
+  the page is not launched with `--expose-gc`. Per-rep samples are logged to
+  the console.
 - **B1:** Measures time-to-last-callback via sentinel subscriber promise.
   Note: StateKernel's number includes its async worker round-trip while
   Zustand/Redux notify synchronously - B1 answers "how long until all 10k
