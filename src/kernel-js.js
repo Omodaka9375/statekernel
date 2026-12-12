@@ -252,6 +252,11 @@ function processCommand(slotOffset, tail, head) {
       }
       undoRecordSlabPre(fieldOffset);
       if (!slabWrite(fieldOffset, slotOffset + 16, byteLen)) {
+        // The failed write may have mutated state (slabWrite frees the old
+        // block before allocating, leaving the field cleared). Record the
+        // actual post-state so a merged record's redo cannot replay a stale
+        // pre-failure POST.
+        undoRecordSlabPost(fieldOffset);
         undoCommit();
         break;
       }
@@ -265,12 +270,16 @@ function processCommand(slotOffset, tail, head) {
       const fieldOffset = u32[(slotOffset + 4) >> 2];
       const totalBytes = u32[(slotOffset + 8) >> 2];
       const slotCount = u32[(slotOffset + 12) >> 2];
-      if (!validBatch(totalBytes, slotCount, tail, head)) break;
+      // The batch physically occupies slotCount slots regardless of success,
+      // so EVERY failure path here must consume them (return slotCount, not
+      // break): falling through with `break` advances CMD_TAIL by 1 and the
+      // leftover CONTINUATION slots would be re-dispatched as bogus commands.
+      if (!validBatch(totalBytes, slotCount, tail, head)) return slotCount;
 
       undoRecordSlabPre(fieldOffset);
       if (!writeAssembled(fieldOffset, slotOffset, tail, slotCount, totalBytes)) {
         undoCommit();
-        break;
+        return slotCount;
       }
       logChange(fieldOffset);
       undoRecordSlabPost(fieldOffset);
@@ -392,18 +401,20 @@ function processCommand(slotOffset, tail, head) {
       const totalBytes = u32[(slotOffset + 8) >> 2];
       const slotCount = u32[(slotOffset + 12) >> 2];
       const entry = dynFindEntry(nameHash);
+      // Same rule as SLAB_MULTI_WRITE: the batch occupies slotCount slots
+      // whether or not the write succeeds, so failures consume them all.
       if (!entry) {
         fail(ERR.DYN_NOT_FOUND, nameHash);
-        break;
+        return slotCount;
       }
       if (dynTypeOf(entry.packed) !== DYN_TYPE.SLAB) {
         fail(ERR.FIELD_TYPE_MISMATCH, nameHash);
-        break;
+        return slotCount;
       }
-      if (!validBatch(totalBytes, slotCount, tail, head)) break;
+      if (!validBatch(totalBytes, slotCount, tail, head)) return slotCount;
       if (!writeAssembled(entry.offset, slotOffset, tail, slotCount, totalBytes)) {
         undoCommit();
-        break;
+        return slotCount;
       }
       logChange(entry.offset);
       undoCommit();
@@ -621,6 +632,11 @@ function regionInit(r) {
  * @returns {number} absolute byte offset, or 0 on failure
  */
 function regionAlloc(r, length) {
+  // Zero-length allocations are refused: slabBlockSize(0) would hand out a
+  // 16-byte block that regionFree (which no-ops on length 0) could never
+  // reclaim - a permanent arena leak. Every caller guards length > 0 already;
+  // this makes the invariant hold inside the allocator too.
+  if (length <= 0) return 0;
   const blockSize = slabBlockSize(length);
   if (blockSize === 0) return 0;
 
@@ -1384,13 +1400,19 @@ function undoRecordSlabPost(fieldOffset) {
   if (postSlot < 0) return;
   const newOffset = u32[fieldOffset >> 2];
   const newLength = u32[(fieldOffset + 4) >> 2];
-  if (newOffset === 0 || newLength === 0) return;
 
   // Same merge-overwrite rule as undoRecordPostBytes: release the previous
-  // POST block before replacing it.
+  // POST block before replacing it. This MUST also happen when the new state
+  // is empty - otherwise a merged record keeps a stale POST and redo would
+  // replay the previous write instead of the clear.
   const oldPostOff = u32[(postSlot + UNDO_REC.POST_OFF) >> 2];
   if (oldPostOff !== 0) {
     regionFree(SPILL, oldPostOff, u32[(postSlot + UNDO_REC.POST_LEN) >> 2]);
+  }
+  if (newOffset === 0 || newLength === 0) {
+    u32[(postSlot + UNDO_REC.POST_OFF) >> 2] = 0;
+    u32[(postSlot + UNDO_REC.POST_LEN) >> 2] = 0;
+    return;
   }
   const spillOff = regionAlloc(SPILL, newLength);
   if (spillOff === 0) {

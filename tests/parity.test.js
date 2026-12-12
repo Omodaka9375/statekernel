@@ -356,6 +356,78 @@ behaviorSuite(
   hasRustPkg,
 );
 
+/**
+ * Coalescing regression: a merged record's POST must track the LAST write.
+ * Regression guard for a kernel bug where `undoRecordSlabPost` left a stale
+ * POST block when the newest state was empty - redo after a merged clear
+ * replayed the previous write instead of the clear. Runs on both kernels.
+ * @param {string} label
+ * @param {() => StateKernel} makeStore
+ */
+function coalesceSuite(label, makeStore) {
+  const d = hasRustPkg || label.includes("[js]") ? describe : describe.skip;
+  d(label, () => {
+    /** @type {StateKernel} */
+    let store;
+
+    beforeEach(() => {
+      store = makeStore();
+    });
+    afterEach(() => {
+      store.dispose();
+    });
+
+    it("merged clear: undo restores the original, redo replays the clear", async () => {
+      await store.ready();
+
+      store.setUserBio("hello");
+      await settle(store);
+      store.setUserBio(""); // merges into the previous record's POST
+      await settle(store);
+
+      store.undo();
+      await settle(store);
+      expect(store.read("user_bio")).toBe("");
+
+      // Redo must replay the CLEAR (empty), not the stale pre-clear value.
+      store.redo();
+      await settle(store);
+      expect(store.read("user_bio")).toBe("");
+    });
+
+    it("merged writes: one record, redo ends on the final value", async () => {
+      await store.ready();
+
+      store.setUserBio("first");
+      await settle(store);
+      store.setUserBio("second"); // merges
+      await settle(store);
+      expect(store.getUndoDepth().retained).toBe(1);
+
+      store.undo();
+      await settle(store);
+      expect(store.read("user_bio")).toBe("");
+
+      store.redo();
+      await settle(store);
+      expect(store.read("user_bio")).toBe("second");
+    });
+  });
+}
+
+coalesceSuite(
+  "parity coalescing [js]",
+  () => new StateKernel({ coalesceUndo: true, workerFactory: createKernelWorker }),
+);
+coalesceSuite(
+  "parity coalescing [rust/wasm]",
+  () =>
+    new StateKernel({
+      coalesceUndo: true,
+      workerFactory: () => createKernelWorker({ kernel: "rust" }),
+    }),
+);
+
 if (!hasRustPkg) {
   describe("parity [rust/wasm]", () => {
     it("skipped: rust-kernel/pkg-node not built (run `pnpm build:pkg-node`)", () => {

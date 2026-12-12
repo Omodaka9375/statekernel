@@ -36,8 +36,7 @@ const B3_REPS = 3; // median-of-N defeats the single-GC-in-window artifact
  * @returns {Promise<number>} median KB delta across repetitions
  */
 async function medianB3(runFn, label) {
-  const forced = forceGC();
-  if (!forced) {
+  if (typeof /** @type {any} */ (globalThis).gc !== "function") {
     console.warn(
       "bench: globalThis.gc() unavailable - relaunch Chrome with " +
         '--js-flags="--expose-gc" for hard B3 numbers. Median-of-3 is still ' +
@@ -78,6 +77,9 @@ export const results = {
   b1: new BenchRow(),
   b2: new BenchRow(),
   b3: new BenchRow(),
+  // So a pasted JSON export carries its own environment (the BENCH.md
+  // attribution table previously had a permanent "version not captured" hole).
+  ua: typeof navigator !== "undefined" ? navigator.userAgent : "unknown",
 };
 
 // ============================================================================
@@ -155,7 +157,6 @@ async function benchB1_StateKernel() {
   // Disable undo for fair comparison with Zustand/Redux (which have no undo log)
   const store = new StateKernel({ undo: false });
   await store.ready();
-
   let callCount = 0;
   /** @type {(() => void) | null} */
   let resolveBatch = null;
@@ -185,7 +186,12 @@ async function benchB1_StateKernel() {
   resolveBatch = null;
   callCount = 0;
 
-  // Measure: time from mutation to last callback firing
+  // Measure: time from mutation to last callback firing.
+  // COMPARABILITY NOTE: this deliberately includes StateKernel's async worker
+  // round-trip, while Zustand/Redux notify synchronously inside dispatch. B1
+  // therefore answers "how long until all 10k subscribers have the new value",
+  // which is the user-visible latency of each architecture - for StateKernel
+  // that is dominated by the IPC hop, which is the cost being measured.
   const start = performance.now();
   const done = nextBatch();
   store.incrementCounter();

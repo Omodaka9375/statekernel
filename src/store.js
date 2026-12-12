@@ -122,6 +122,7 @@ export class StateKernel {
 
   /** @type {number} last ERROR_CODE delivered to listeners */
   #lastErrorCode = 0;
+  #lastErrorDetail = 0;
 
   /** @type {boolean} */
   #disposed = false;
@@ -1129,9 +1130,13 @@ export class StateKernel {
 
     // A batch must never fill the ring: the kernel needs to keep draining.
     const limit = CMD_RING_LEN - slotCount;
+    // Time-bounded spin, not a fixed iteration count: a short burst of busy
+    // kernel work (e.g. a 15 KB batch copy) must not surface as backpressure,
+    // while a genuinely wedged kernel still fails loudly after 1s.
+    const deadline = performance.now() + 1000;
     let spins = 0;
     while (head - tail >= limit) {
-      if (++spins > 1000) {
+      if (++spins > 64 && performance.now() > deadline) {
         throw new StateKernelBackpressure(
           `Command ring has ${CMD_RING_LEN - (head - tail)} free slots; a batch needs ${slotCount}.`,
         );
@@ -1204,7 +1209,7 @@ export class StateKernel {
    * Dedupe uses a reusable scratch buffer with linear scan rather than a fresh
    * Set per batch — the touched set is small (a handful of fields per command),
    * and this runs on the hot path where ARCHITECTURE.md promises no allocation.
-   * The buffer is LOG_RING_LEN entries, so a burst that touches more than 64
+   * The buffer is LOG_RING_LEN entries, so a burst that touches more than 1024
    * distinct offsets in one version window is still fully drained: a smaller
    * buffer would permanently drop the tail (their subscribers never fire and
    * their memoized reads go stale).
@@ -1258,9 +1263,14 @@ export class StateKernel {
   /** Surface any ERROR_CODE the kernel wrote since the last check. */
   #reportKernelErrors() {
     const code = Atomics.load(this.#i32, HDR.ERROR_CODE >> 2);
-    if (code === 0 || code === this.#lastErrorCode) return;
+    if (code === 0) return;
+    const detail = Atomics.load(this.#i32, HDR.ERROR_DETAIL >> 2);
+    // Dedupe on (code, detail), not code alone: two SLAB_OOMs for two different
+    // payloads share a code but are distinct kernel events.
+    if (code === this.#lastErrorCode && detail === this.#lastErrorDetail) return;
     this.#lastErrorCode = code;
-    this.#notifyError(new WasmKernelError(code, Atomics.load(this.#i32, HDR.ERROR_DETAIL >> 2)));
+    this.#lastErrorDetail = detail;
+    this.#notifyError(new WasmKernelError(code, detail));
   }
 
   /**

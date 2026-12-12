@@ -269,7 +269,11 @@ Measures heap growth (KB) over 10 seconds at 1,000 mutations/second.
   inside the window resets `usedJSHeapSize` to its floor, which produced a 0 KB
   reading for a DIFFERENT library in each of two recorded runs. Per-rep samples
   are logged to the console; the median lands in the table.
-- **B1:** Measures time-to-last-callback via sentinel subscriber promise
+- **B1:** Measures time-to-last-callback via sentinel subscriber promise.
+  Note: StateKernel's number includes its async worker round-trip while
+  Zustand/Redux notify synchronously - B1 answers "how long until all 10k
+  subscribers have the new value", and the IPC hop IS the architecture cost
+  being measured.
 - **B2:** Sends all 100k mutations with adaptive backpressure (drain to 25% when 75% full)
 - **B3:** 10s window at 1000 mutations/sec, measures `usedJSHeapSize` delta
 - **Ring buffer:** 256 command slots, 1024 log slots

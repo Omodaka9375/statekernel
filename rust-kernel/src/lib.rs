@@ -318,6 +318,12 @@ fn process_command(slot_offset: usize, tail: usize, head: usize) -> u32 {
                 if slab_write(field_offset, slot_offset + CMD_SLOT_PAYLOAD, byte_len) {
                     log_change(field_offset as u32);
                     undo_record_slab_post(field_offset);
+                } else {
+                    // The failed write may have mutated state (slab_write frees
+                    // the old block before allocating, leaving the field
+                    // cleared). Record the actual post-state so a merged
+                    // record's redo cannot replay a stale pre-failure POST.
+                    undo_record_slab_post(field_offset);
                 }
                 undo_commit();
             }
@@ -457,19 +463,29 @@ fn process_command(slot_offset: usize, tail: usize, head: usize) -> u32 {
             let slot_count = read_u32_at(slot_offset + 12) as usize;
             let entry = dyn_find_entry(name_hash);
             match entry {
-                None => fail(ERR_DYN_NOT_FOUND, name_hash),
+                // The batch physically occupies slot_count slots regardless of
+                // success: every failure path must consume them (return
+                // slot_count), or the leftover CONTINUATION slots get
+                // re-dispatched as bogus commands.
+                None => {
+                    fail(ERR_DYN_NOT_FOUND, name_hash);
+                    return slot_count as u32;
+                }
                 Some(entry) => {
                     if dyn_type_of(entry.packed) != DYN_TYPE_SLAB {
                         fail(ERR_FIELD_TYPE_MISMATCH, name_hash);
-                    } else if !valid_batch(total_bytes, slot_count, tail, head) {
-                        // fall through to the shared return
-                    } else if !write_assembled(entry.offset, slot_offset, tail, slot_count, total_bytes) {
-                        undo_commit();
-                    } else {
-                        log_change(entry.offset as u32);
+                        return slot_count as u32;
+                    }
+                    if !valid_batch(total_bytes, slot_count, tail, head) {
+                        return slot_count as u32;
+                    }
+                    if !write_assembled(entry.offset, slot_offset, tail, slot_count, total_bytes) {
                         undo_commit();
                         return slot_count as u32;
                     }
+                    log_change(entry.offset as u32);
+                    undo_commit();
+                    return slot_count as u32;
                 }
             }
         }
@@ -729,6 +745,12 @@ fn slab_block_size(length: usize) -> usize {
 }
 
 fn region_alloc(r: &Region, length: usize) -> u32 {
+    // Zero-length allocations are refused: slab_block_size(0) would hand out a
+    // 16-byte block that region_free (which no-ops on length 0) could never
+    // reclaim - a permanent arena leak.
+    if length == 0 {
+        return 0;
+    }
     let block_size = slab_block_size(length);
     if block_size == 0 {
         return 0;
@@ -1479,15 +1501,19 @@ fn undo_record_slab_post(field_offset: usize) {
     let post = post as usize;
     let new_offset = read_u32_at(field_offset);
     let new_length = read_u32_at(field_offset + 4) as usize;
-    if new_offset == 0 || new_length == 0 {
-        return;
-    }
 
     // Same merge-overwrite rule as undo_record_post_bytes: release the previous
-    // POST block before replacing it.
+    // POST block before replacing it. This MUST also happen when the new state
+    // is empty - otherwise a merged record keeps a stale POST and redo would
+    // replay the previous write instead of the clear.
     let old_post_off = read_u32_at(post + UNDO_REC_POST_OFF);
     if old_post_off != 0 {
         region_free(&SPILL, old_post_off, read_u32_at(post + UNDO_REC_POST_LEN) as usize);
+    }
+    if new_offset == 0 || new_length == 0 {
+        write_u32_at(post + UNDO_REC_POST_OFF, 0);
+        write_u32_at(post + UNDO_REC_POST_LEN, 0);
+        return;
     }
     let spill_off = region_alloc(&SPILL, new_length);
     if spill_off == 0 {

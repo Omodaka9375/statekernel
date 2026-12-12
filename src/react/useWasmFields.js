@@ -31,6 +31,17 @@ export function useWasmFields(store, fields) {
 
   /** @returns {Record<string, number | string | boolean | readonly number[]>} */
   const getSnapshot = useCallback(() => {
+    // A changed key set must invalidate the cached object: a shrunk list would
+    // otherwise keep returning stale keys (every remaining field compares
+    // equal, so `changed` would never flip and the removed key would survive
+    // forever), which breaks the useSyncExternalStore contract.
+    if (cacheRef.current) {
+      const cachedKeys = Object.keys(cacheRef.current);
+      if (cachedKeys.length !== fields.length) {
+        cacheRef.current = null;
+      }
+    }
+
     const result = /** @type {Record<string, number | string | boolean | readonly number[]>} */ ({});
     let changed = cacheRef.current === null;
 
