@@ -4,7 +4,7 @@
  */
 
 import { StateKernel } from "../store.js";
-import { usedJSHeapSize } from "./heap.js";
+import { usedJSHeapSize, forceGC } from "./heap.js";
 import { runZustandBenchmarks } from "./zustand-baseline.js";
 import { runReduxBenchmarks } from "./redux-baseline.js";
 
@@ -16,6 +16,46 @@ const B1_SUBSCRIBER_COUNT = 10000;
 const B2_MUTATION_COUNT = 100000;
 const B3_DURATION_MS = 10000; // 10s for faster iteration
 const B3_OPS_PER_SEC = 1000;
+const B3_REPS = 3; // median-of-N defeats the single-GC-in-window artifact
+
+/**
+ * Run a B3 variant B3_REPS times, forcing a GC before each repetition, and
+ * return the MEDIAN heap delta. A single 10s window is at the mercy of the
+ * engine's GC schedule: if a collection fires inside the window,
+ * `usedJSHeapSize` resets to its floor and the delta collapses to ~0 (this
+ * really happened - two recorded runs each showed a 0 for a DIFFERENT
+ * library). The median is robust to at most one poisoned repetition.
+ *
+ * Every b3 implementation reads its own `initialHeap` at the start of its
+ * body, so forcing the GC immediately before the call lands inside its
+ * measurement baseline.
+ *
+ * @template {Promise<number>} T
+ * @param {() => T} runFn - one full B3 repetition for one library
+ * @param {string} label - library name for the console sample log
+ * @returns {Promise<number>} median KB delta across repetitions
+ */
+async function medianB3(runFn, label) {
+  const forced = forceGC();
+  if (!forced) {
+    console.warn(
+      "bench: globalThis.gc() unavailable - relaunch Chrome with " +
+        '--js-flags="--expose-gc" for hard B3 numbers. Median-of-3 is still ' +
+        "robust to a single GC hit.",
+    );
+  }
+
+  /** @type {number[]} */
+  const samples = [];
+  for (let i = 0; i < B3_REPS; i++) {
+    forceGC();
+    const kb = await runFn();
+    samples.push(kb);
+    console.log(`bench: B3 rep ${i + 1}/${B3_REPS} [${label}] = ${kb.toFixed(2)} KB`);
+  }
+  samples.sort((a, b) => a - b);
+  return samples[Math.floor(samples.length / 2)];
+}
 
 // ============================================================================
 // STATE
@@ -295,15 +335,21 @@ async function runAllBenchmarks() {
     updateTable();
 
     // B3
-    setStatus("Running B3: GC pressure (this takes ~60s per library)...", true);
-    results.b3.stateKernel = await benchB3_StateKernel();
-    results.b3.zustand = await runZustandBenchmarks.b3(
-      B3_DURATION_MS,
-      B3_OPS_PER_SEC,
+    setStatus(
+      `Running B3: GC pressure (median of ${B3_REPS} reps, ~${(B3_DURATION_MS * B3_REPS * 3) / 1000}s total)...`,
+      true,
     );
-    results.b3.redux = await runReduxBenchmarks.b3(
-      B3_DURATION_MS,
-      B3_OPS_PER_SEC,
+    results.b3.stateKernel = await medianB3(
+      () => benchB3_StateKernel(),
+      "StateKernel",
+    );
+    results.b3.zustand = await medianB3(
+      () => runZustandBenchmarks.b3(B3_DURATION_MS, B3_OPS_PER_SEC),
+      "Zustand",
+    );
+    results.b3.redux = await medianB3(
+      () => runReduxBenchmarks.b3(B3_DURATION_MS, B3_OPS_PER_SEC),
+      "Redux",
     );
     updateTable();
 
@@ -362,15 +408,21 @@ document.getElementById("run-b3")?.addEventListener("click", async () => {
   const buttons = document.querySelectorAll("button");
   buttons.forEach((b) => (b.disabled = true));
   try {
-    setStatus("Running B3 (slow)...", true);
-    results.b3.stateKernel = await benchB3_StateKernel();
-    results.b3.zustand = await runZustandBenchmarks.b3(
-      B3_DURATION_MS,
-      B3_OPS_PER_SEC,
+    setStatus(
+      `Running B3: GC pressure (median of ${B3_REPS} reps, ~${(B3_DURATION_MS * B3_REPS * 3) / 1000}s total)...`,
+      true,
     );
-    results.b3.redux = await runReduxBenchmarks.b3(
-      B3_DURATION_MS,
-      B3_OPS_PER_SEC,
+    results.b3.stateKernel = await medianB3(
+      () => benchB3_StateKernel(),
+      "StateKernel",
+    );
+    results.b3.zustand = await medianB3(
+      () => runZustandBenchmarks.b3(B3_DURATION_MS, B3_OPS_PER_SEC),
+      "Zustand",
+    );
+    results.b3.redux = await medianB3(
+      () => runReduxBenchmarks.b3(B3_DURATION_MS, B3_OPS_PER_SEC),
+      "Redux",
     );
     updateTable();
     setStatus("B3 complete!");

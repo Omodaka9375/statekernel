@@ -235,7 +235,15 @@ Measures heap growth (KB) over 10 seconds at 1,000 mutations/second.
 
 ## Methodology
 
-- **Environment:** Chrome with `performance.memory` API
+- **Environment:** Chrome with `performance.memory` API. For trustworthy B3
+  numbers relaunch Chrome with `--js-flags="--expose-gc"` so the bench can force
+  a GC before each window (without the flag, `globalThis.gc()` is a no-op and
+  the median-of-3 is what protects the numbers)
+- **B3 (since 2026-12-12):** median of 3 repetitions per library, each with a
+  forced GC before its window. A single-window delta is unusable: an engine GC
+  inside the window resets `usedJSHeapSize` to its floor, which produced a 0 KB
+  reading for a DIFFERENT library in each of two recorded runs. Per-rep samples
+  are logged to the console; the median lands in the table.
 - **B1:** Measures time-to-last-callback via sentinel subscriber promise
 - **B2:** Sends all 100k mutations with adaptive backpressure (drain to 25% when 75% full)
 - **B3:** 10s window at 1000 mutations/sec, measures `usedJSHeapSize` delta
