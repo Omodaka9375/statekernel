@@ -5,9 +5,9 @@
 > `SharedArrayBuffer` + `crossOriginIsolated`, served via COOP/COEP by Vite).
 > Click "Run All Benchmarks" and paste the "Raw JSON" output into this doc.
 
-## Latest run - 2026-12-12 (JS kernel, default config: undo ON)
+## Latest runs - 2026-12-12 (JS kernel, default config: undo ON, Chrome)
 
-Raw JSON captured from the bench UI:
+### Run 1
 
 ```json
 {
@@ -21,18 +21,34 @@ Raw JSON captured from the bench UI:
 | ----------------------- | --------------- | ------------- | ------------- | ------------- |
 | B1: Selector (10k subs) | 0.215 ms        | **0.085 ms**  | 0.195 ms      | Zustand       |
 | B2: Mutation (100k ops) | 96,824 ops/s    | **219,125 ops/s** | 135,184 ops/s | Zustand   |
-| B3: GC Pressure (10s)   | 666.39 KB       | **0 KB** *    | 437.63 KB     | Zustand *     |
+| B3: GC Pressure (10s)   | 666.39 KB       | **0 KB** *    | 437.63 KB     | - *           |
 
-\* **B3 caveat:** a 0 KB heap delta over the whole window is a known
-`performance.memory` artifact - the JS engine ran a GC inside the measurement
-window (or the delta window straddled one), which resets `usedJSHeapSize` to its
-floor. Treat the B3 column as indicative; re-run to confirm. StateKernel's
-666 KB is also higher than its historical ~176 KB on this class of machine -
-first-run view/adapter allocations and the schema v3 field additions are
-plausible contributors; a repeat run after warm-up is needed before drawing
-conclusions.
+### Run 2
 
-### Hardware attribution (2026-12-12 run)
+```json
+{
+  "b1": { "stateKernel": 0.28, "zustand": 0.1, "redux": 0.09 },
+  "b2": { "stateKernel": 117371.58081847937, "zustand": 216684.72372697724, "redux": 121599.02720778235 },
+  "b3": { "stateKernel": 0, "zustand": 1206.19140625, "redux": 237.2578125 }
+}
+```
+
+| Scenario                | StateKernel     | Zustand       | Redux         | Winner        |
+| ----------------------- | --------------- | ------------- | ------------- | ------------- |
+| B1: Selector (10k subs) | 0.280 ms        | 0.100 ms      | **0.090 ms**  | Redux         |
+| B2: Mutation (100k ops) | 117,372 ops/s   | **216,685 ops/s** | 121,599 ops/s | Zustand   |
+| B3: GC Pressure (10s)   | **0 KB** *      | 1206.19 KB    | 237.26 KB     | - *           |
+
+\* **B3 verdict after two runs: the current methodology is broken, do not
+trust any single B3 number.** A 0 KB heap delta over the whole window is a
+`performance.memory` artifact - the engine ran a GC inside the measurement
+window (or the delta window straddled one), which resets `usedJSHeapSize` to
+its floor. Run 1 gave the 0 KB to Zustand, run 2 gave it to StateKernel: the
+zero simply moves to whoever's window catches a GC. Fix before drawing any
+conclusion: force a GC before the window, then report the MEDIAN of N runs
+(and/or use a fixed allocation-count window instead of wall-clock time).
+
+### Hardware attribution (2026-12-12 runs)
 
 | Item    | Value |
 | ------- | ----- |
@@ -40,15 +56,15 @@ conclusions.
 | RAM     | 32 GB |
 | OS      | Windows 11 (build 22631) |
 | Kernel  | JS (`pnpm bench`, dev server, COOP/COEP) |
-| Browser | user-run desktop browser, version not captured in the JSON export - to be recorded on the next run |
+| Browser | Chrome (desktop, user-run); exact version not captured in the JSON export - to be recorded on the next run |
 
-### Target assessment (2026-12-12 run)
+### Target assessment (2026-12-12, best of two runs)
 
 | Target                           | Result        | Status |
 | -------------------------------- | ------------- | ------ |
-| B1: StateKernel ≥ 2× Zustand     | 2.5× slower   | ❌ Not met (but sub-millisecond: 0.215 ms) |
-| B2: StateKernel ≥ Zustand ±20%   | 0.44× of Zustand | ❌ Not met (improved from 0.26× in Phase 3) |
-| B3: StateKernel ≤ 25% of Zustand | not computable (Zustand 0 KB artifact) | ⏳ re-run |
+| B1: StateKernel ≥ 2× Zustand     | 2.8-3.1× slower | ❌ Not met (but sub-millisecond: 0.215-0.280 ms) |
+| B2: StateKernel ≥ Zustand ±20%   | 0.44-0.54× of Zustand | ❌ Not met (best run 117,372 ops/s, just under Redux; improved from 0.26× in Phase 3) |
+| B3: StateKernel ≤ 25% of Zustand | not computable - the 0 KB artifact flips between engines | ⏳ fix methodology (median-of-N), re-run |
 
 ## Historical results
 
@@ -57,7 +73,7 @@ The tables below were captured on a different machine and browser before the
 
 ## Summary (historical)
 
-After hot-path optimizations, StateKernel achieved sub-millisecond selector dispatch and ~7× less heap growth than Zustand on the original bench machine. Mutation throughput remains the primary tradeoff for cross-thread architecture. The 2026-12-12 run above shows the same ordering: Zustand fastest on B1/B2, StateKernel competitive (0.44× of Zustand on B2, up from 0.26×).
+After hot-path optimizations, StateKernel achieved sub-millisecond selector dispatch and ~7× less heap growth than Zustand on the original bench machine. Mutation throughput remains the primary tradeoff for cross-thread architecture. The 2026-12-12 runs show the same ordering: Zustand fastest on B1/B2, StateKernel competitive (0.44-0.54× of Zustand on B2, up from 0.26×).
 
 The Rust/Wasm kernel offers a modest dispatch-latency improvement over the JS kernel but does not move the needle on mutation throughput or heap usage — those are dominated by IPC round-trip cost and the SAB-based storage model, both of which are identical between kernels.
 
