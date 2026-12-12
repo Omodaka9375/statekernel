@@ -41,7 +41,7 @@
 | F1      | P1  | ✅ done | `SET_DYNAMIC_STR` / `SET_DYNAMIC_SLAB` (incl. the multi-slot path) + `setDynamicStr` / `setDynamicSlab`. |
 | F2      | P2  | ✅ done | `f32` / `f64` / `i32` / `bool` implemented as fixed fields (`SET_NUMERIC`, opcode 21) AND dynamic types (`SET_DYNAMIC_F64`, opcode 25); plus `setTags`/`getTags`, `setDate`/`getDate`, `setJson`/`getJson`. Tested on both kernels (`tests/numeric.test.js` + the shared parity suite). |
 | F3      | P2  | ✅ done | `CHECKPOINT_BEGIN`/`CHECKPOINT_END` (opcodes 19/20) + `UNDO_TYPE.CHECKPOINT`: one undo step per group, redo replays the captured post-state. Store API: `beginCheckpoint()` / `endCheckpoint()`. |
-| F4      | P2  | ✅ done | `docs/BENCH.md` carries measured, dated Phase 1/2/3 tables. (Hardware attribution is still thin — see the caveat there.) |
+| F4      | P2  | ✅ done | JS-kernel benchmarks measured 2026-12-12 (i7-11700F, 32 GB, Windows 11) and committed in `docs/BENCH.md` with hardware attribution. Rust/Wasm bench (`pnpm bench:rust`) still unmeasured - the Rust tables remain historical. |
 | D1      | P0  | ✅ done | README + PROTOCOL rebuilt on real numbers (512 KiB / `STATE_OFFSET` 40960 / 256- and 1024-slot rings). Tables are now **generated** — see §0.2. |
 | D2      | P2  | ✅ done | `UNDO.md` rewritten (redo is real; depth is the window, not the ring). `SLAB.md` corrected (11 size classes to 16 KiB, 112 B single-slot / 15,860 B per batch). |
 
@@ -108,7 +108,7 @@ Severity: `P0` ships-broken · `P1` correctness-at-risk · `P2` hygiene/polish
 | F1   | P1  | api       | `setDynamic()` supports `u32` only — dynamic `str` / `slab` fields can be defined and read but **never written** |
 | F2   | P2  | api       | RESOLVED (2026-12): f32/f64/i32/bool fixed + dynamic, string lists, dates, JSON helpers - see section 9 / F2. |
 | F3   | P2  | undo      | RESOLVED (§8): `CHECKPOINT_BEGIN`/`END` opcodes + `UNDO_TYPE.CHECKPOINT` + `beginCheckpoint()`/`endCheckpoint()`, tested on both kernels. |
-| F4   | P2  | bench     | `docs/BENCH.md` has measured numbers (JS kernel); the Rust/Wasm tables there are **unverified** until R3 ships a parity suite |
+| F4   | P2  | bench     | RESOLVED (2026-12-12): JS-kernel B1/B2/B3 measured with hardware attribution; B3 needs a re-run (Zustand 0 KB GC artifact). Rust/Wasm bench still open. |
 | D1   | P0  | docs      | `README.md` + `docs/PROTOCOL.md` describe a **64 KiB** SAB at `STATE_OFFSET=4096` with 16/256-slot rings. Actual: 512 KiB / 40960 / 256 / 1024 |
 | D2   | P2  | docs      | `UNDO.md` still says "Redo is a stub" (it isn't); `SLAB.md` still says max payload is 112 B (multi-slot lifted that) |
 
@@ -333,9 +333,9 @@ The headline claim is "drop-in Phase 2 replacement". Right now that claim is unv
 
 ### F4 — Record real benchmark numbers
 
-- [ ] Run `pnpm bench`; capture B1 (subscriber fan-out), B2 (mutation throughput), B3 (retained KB) against Zustand and Redux Toolkit.
-- [ ] Record browser + version + hardware with each run; commit into `docs/BENCH.md`. *(Still open; BENCH.md carries a generic caveat in the meantime.)*
-- [ ] Add the parity harness run so the JS-vs-Wasm delta is measured too.
+- [x] Run `pnpm bench`; capture B1 (subscriber fan-out), B2 (mutation throughput), B3 (retained KB) against Zustand and Redux. **Done 2026-12-12: B1 0.215 ms / B2 96,824 ops/s / B3 666 KB (JS kernel) - see BENCH.md.**
+- [x] Record browser + version + hardware with each run; commit into `docs/BENCH.md`. **Done 2026-12-12: hardware attribution table added (CPU/RAM/OS/kernel). Browser version was not captured in the JSON export - to be recorded on the next run.**
+- [ ] Add the parity harness run so the JS-vs-Wasm delta is measured too. *(Still open: needs `pnpm bench:rust` in a SAB-capable browser.)*
 
 ---
 
