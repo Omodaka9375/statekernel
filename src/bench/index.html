@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>StateKernel Benchmarks</title>
+    <style>
+      @import url("https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;700&display=swap");
+
+      * {
+        box-sizing: border-box;
+        margin: 0;
+        padding: 0;
+      }
+
+      body {
+        font-family: "JetBrains Mono", monospace;
+        background: #0a0a0a;
+        color: #e0e0e0;
+        padding: 2rem;
+        line-height: 1.6;
+      }
+
+      h1 {
+        color: #00ffff;
+        margin-bottom: 1rem;
+        font-size: 1.5rem;
+        text-transform: uppercase;
+        letter-spacing: 0.1em;
+      }
+
+      h2 {
+        color: #ff00ff;
+        margin: 2rem 0 1rem;
+        font-size: 1rem;
+        text-transform: uppercase;
+      }
+
+      .controls {
+        margin-bottom: 2rem;
+      }
+
+      button {
+        padding: 0.75rem 1.5rem;
+        font-family: inherit;
+        font-size: 0.875rem;
+        font-weight: 700;
+        text-transform: uppercase;
+        letter-spacing: 0.1em;
+        background: transparent;
+        border: 2px solid #00ffff;
+        color: #00ffff;
+        cursor: pointer;
+        margin-right: 1rem;
+        transition: all 0.15s;
+      }
+
+      button:hover {
+        background: #00ffff;
+        color: #0a0a0a;
+      }
+
+      button:disabled {
+        opacity: 0.5;
+        cursor: not-allowed;
+      }
+
+      .status {
+        margin-top: 1rem;
+        padding: 1rem;
+        background: #141414;
+        border: 1px solid #333;
+        font-size: 0.875rem;
+        color: #808080;
+      }
+
+      .status.running {
+        border-color: #ffff00;
+        color: #ffff00;
+      }
+
+      table {
+        width: 100%;
+        border-collapse: collapse;
+        margin-top: 1rem;
+        font-size: 0.875rem;
+      }
+
+      th,
+      td {
+        padding: 0.75rem 1rem;
+        text-align: left;
+        border: 1px solid #333;
+      }
+
+      th {
+        background: #1a1a1a;
+        color: #00ffff;
+        text-transform: uppercase;
+        font-size: 0.75rem;
+        letter-spacing: 0.1em;
+      }
+
+      td {
+        background: #141414;
+      }
+
+      .winner {
+        color: #00ff88;
+        font-weight: 700;
+      }
+
+      .loser {
+        color: #ff6b00;
+      }
+
+      pre {
+        margin-top: 2rem;
+        padding: 1rem;
+        background: #141414;
+        border: 1px solid #333;
+        overflow-x: auto;
+        font-size: 0.75rem;
+        color: #808080;
+      }
+
+      #root {
+        display: none;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>StateKernel Benchmarks</h1>
+
+    <div class="controls">
+      <button id="run-all">Run All Benchmarks</button>
+      <button id="run-b1">B1: Selector</button>
+      <button id="run-b2">B2: Mutation</button>
+      <button id="run-b3">B3: GC Pressure</button>
+    </div>
+
+    <div id="status" class="status">Ready to run benchmarks.</div>
+
+    <h2>Results</h2>
+    <table id="results">
+      <thead>
+        <tr>
+          <th>Scenario</th>
+          <th>StateKernel</th>
+          <th>Zustand</th>
+          <th>Redux</th>
+          <th>Winner</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr id="b1-row">
+          <td>B1: Selector (10k subs)</td>
+          <td>-</td>
+          <td>-</td>
+          <td>-</td>
+          <td>-</td>
+        </tr>
+        <tr id="b2-row">
+          <td>B2: Mutation (100k ops)</td>
+          <td>-</td>
+          <td>-</td>
+          <td>-</td>
+          <td>-</td>
+        </tr>
+        <tr id="b3-row">
+          <td>B3: GC Pressure (60s)</td>
+          <td>-</td>
+          <td>-</td>
+          <td>-</td>
+          <td>-</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h2>Raw JSON</h2>
+    <pre id="json-output">{}</pre>
+
+    <div id="root"></div>
+    <script type="module" src="./bench.js"></script>
+  </body>
+</html>
