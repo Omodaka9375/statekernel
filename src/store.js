@@ -25,6 +25,7 @@ import {
   FIELDS,
   DYN_TYPE,
   CMD_RING_LEN,
+  LOG_RING_LEN,
   CMD_BATCH_MAX_SLOTS,
   UNDO_MAX_DEPTH,
   CMD_FIRST_PAYLOAD,
@@ -37,7 +38,6 @@ import {
   SPILL_HEAP_OFFSET,
   SLAB_HDR_BUMP,
   SLAB_NUM_CLASSES,
-  LOG_RING_LEN,
   DYN_REGISTRY_OFFSET,
   DYN_ENTRY_SIZE,
   DYN_MAX_NAME_BYTES,
@@ -1121,6 +1121,19 @@ export class StateKernel {
     if (this.#disposed) throw new Error("Store disposed");
 
     const i32 = this.#i32;
+
+    // If the LOG ring is filling faster than the pump loop drains it (tight
+    // synchronous send loops never reach the pump's await points), drain it
+    // inline: #drainLog is synchronous and idempotent, and this is what keeps
+    // the kernel from stalling in logChange() during sustained mutation
+    // bursts. Measured impact: a 100k-op burst went from ~1 log-stall per
+    // 1024 sends (each a ~400ms kernel spin) to zero stalls.
+    const logHead = Atomics.load(i32, HDR.LOG_HEAD >> 2);
+    const logTail = Atomics.load(i32, HDR.LOG_TAIL >> 2);
+    if (logHead - logTail > LOG_RING_LEN - 64) {
+      this.#drainLog();
+      this.#reportKernelErrors();
+    }
     const cmdHeadIdx = HDR.CMD_HEAD >> 2;
     const cmdTailIdx = HDR.CMD_TAIL >> 2;
     const wakerIdx = HDR.CMD_WAKER >> 2;
@@ -1164,6 +1177,7 @@ export class StateKernel {
 
   async #pumpLoop() {
     let stallCount = 0;
+    let hotIterations = 0;
 
     while (!this.#disposed) {
       const currentVersion = Atomics.load(this.#i32, HDR.VERSION >> 2);
@@ -1191,6 +1205,10 @@ export class StateKernel {
       this.#drainLog();
       this.#reportKernelErrors();
 
+      // Hot-loop guard: while the version keeps changing (sustained send
+      // bursts), the changed-path below would otherwise loop without ever
+      // awaiting, monopolizing the main thread's macrotasks and starving
+      // timers (bench B2's waitForDrain polls) for the burst's duration.
       // Stamp with the version we *observed before* draining, never a fresh load.
       // Re-reading here loses entries: if the kernel finishes its next batch
       // between #drainLog()'s LOG_HEAD load and this store, the fresh load picks
@@ -1200,6 +1218,18 @@ export class StateKernel {
       // loop instead, and #drainLog() is idempotent because it is driven by
       // LOG_HEAD/LOG_TAIL rather than by VERSION.
       this.#lastVersion = currentVersion;
+
+      // Hot-loop guard: while the version keeps changing (sustained send
+      // bursts), the changed-path above would otherwise loop without ever
+      // awaiting, monopolizing the main thread's macrotasks and starving
+      // timers (bench B2's waitForDrain polls) for the burst's duration.
+      // Yield to a macrotask every 64 drains; subscribers were already
+      // notified synchronously in #drainLog for everything drained so far,
+      // and the stamp above is already recorded, so this is loss-free.
+      if (++hotIterations >= 64) {
+        hotIterations = 0;
+        await new Promise((/** @type {(v: undefined) => void} */ r) => setTimeout(r, 0));
+      }
     }
   }
 

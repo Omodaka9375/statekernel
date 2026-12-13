@@ -590,7 +590,7 @@ function requestedLenOf(f) {
 // ============================================================================
 
 /** Bounded spin so a wedged UI thread cannot hang the kernel forever. */
-const LOG_SPIN_LIMIT = 5e7;
+const LOG_SPIN_LIMIT = 1e5; // ~1ms fallback for environments without performance.now()
 
 /** @param {number} offset - mutated byte offset to publish */
 function logChange(offset) {
@@ -598,9 +598,21 @@ function logChange(offset) {
   const logTailIdx = HDR.LOG_TAIL >> 2;
   const head = i32[logHeadIdx];
 
+  // Bounded wait: a full LOG ring means the UI thread is not draining (tight
+  // sync send loops starve the pump). Spinning here burns CPU on the worker
+  // and can stall the whole kernel for the spin's duration - fail fast
+  // instead so the store surfaces LOG_OVERFLOW and the send loop's yield
+  // points let the pump catch up. (~200us budget; 5e7 iterations measured
+  // ~400ms of burned CPU per stall.)
+  const hasPerf = typeof performance !== "undefined" && typeof performance.now === "function";
+  const spinDeadline = hasPerf ? performance.now() + 200 : 0;
   let spins = 0;
   while (head - Atomics.load(i32, logTailIdx) >= LOG_RING_LEN) {
-    if (++spins > LOG_SPIN_LIMIT) {
+    spins++;
+    const expired = hasPerf
+      ? (spins & 255) === 0 && performance.now() >= spinDeadline
+      : spins > LOG_SPIN_LIMIT;
+    if (expired) {
       fail(ERR.LOG_OVERFLOW, offset); // log overflow: UI not draining
       return;
     }

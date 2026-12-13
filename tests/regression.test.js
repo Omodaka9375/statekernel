@@ -13,6 +13,7 @@ import {
   ERR,
   UNDO_MAX_DEPTH,
   UNDO_RING_LEN,
+  CMD_RING_LEN,
   CMD_BATCH_MAX_SLOTS,
   CMD_FIRST_PAYLOAD,
   CMD_CONT_PAYLOAD,
@@ -625,16 +626,23 @@ describe("S1 — failure paths surface an error code", () => {
     store = makeStore();
     await store.ready();
 
-    // Fill the ring without letting the kernel drain it: block the worker by
-    // never awaiting, and spam commands from the UI thread.
-    /** @type {Error | null} */
-    let thrown = null;
+    // Wedge the ring deterministically: advance CMD_HEAD so the ring reads as
+    // full, and set WAKER=1 so the kernel cannot be notified to drain it.
+    // (Spamming a tight sync loop no longer wedges anything: #emitBatch now
+    // drains the log inline and the kernel keeps up by design.)
+    const i32 = new Int32Array(store._sab);
+    const headIdx = HDR.CMD_HEAD >> 2;
+    const wakerIdx = HDR.CMD_WAKER >> 2;
+    const headBefore = Atomics.load(i32, headIdx);
+    const wakerBefore = Atomics.load(i32, wakerIdx);
+    Atomics.store(i32, headIdx, headBefore + (CMD_RING_LEN - 1));
+    Atomics.store(i32, wakerIdx, 1);
     try {
-      for (let i = 0; i < 5000; i++) store.incrementCounter();
-    } catch (e) {
-      thrown = /** @type {Error} */ (e);
+      expect(() => store.incrementCounter()).toThrow(StateKernelBackpressure);
+    } finally {
+      Atomics.store(i32, headIdx, headBefore);
+      Atomics.store(i32, wakerIdx, wakerBefore);
     }
-    expect(thrown).toBeInstanceOf(StateKernelBackpressure);
     await settle(store).catch(() => {});
   });
 });

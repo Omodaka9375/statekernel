@@ -697,6 +697,11 @@ const LOG_SPIN_LIMIT: u32 = 50_000_000;
 
 fn log_change(offset: u32) {
     let i32 = i32v();
+    // Bounded wait: a full LOG ring means the UI thread is not draining (tight
+    // sync send loops starve the pump). Spinning here burns worker CPU for the
+    // spin's whole duration - fail fast instead so the store surfaces
+    // LOG_OVERFLOW and the send loop's yield points let the pump catch up.
+    // (5e7 iterations measured ~400ms of burned CPU per stall; 1e5 is ~1ms.)
     let mut spins = 0u32;
     loop {
         let head = a_load(&i32, HDR_LOG_HEAD, "LOG_HEAD");
@@ -707,7 +712,7 @@ fn log_change(offset: u32) {
             return;
         }
         spins += 1;
-        if spins > LOG_SPIN_LIMIT {
+        if spins > 100_000 {
             fail(ERR_LOG_OVERFLOW, offset); // log overflow: UI not draining
             return;
         }

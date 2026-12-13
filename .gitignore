@@ -4,3 +4,5 @@ rust-kernel/target/
 dist/
 .env.local
 *.log
+
+.git-commit-msg.tmp
