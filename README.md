@@ -4,7 +4,7 @@ High-performance state management runtime using SharedArrayBuffer. State lives i
 
 ## Features
 
-- **Linear Memory:** State resides in a single 512 KiB SharedArrayBuffer
+- **Linear Memory:** State resides in a single 1 MiB SharedArrayBuffer
 - **Single Writer:** The Kernel Worker is the sole writer of state bytes in steady state
 - **Zero-Copy Reads:** UI thread reads directly via TypedArray views
 - **Offset-Keyed Subscriptions:** Components re-render only when their specific memory offset changes
@@ -107,6 +107,13 @@ store.setUserName("Alice");
 store.setUserAge(25);
 store.reset();
 
+// Group mutations into ONE kernel wake (one CMD_HEAD publish + one notify).
+// Nested calls join the outer batch; commands written before a throw are
+// still flushed, then the error propagates.
+store.batch(() => {
+  for (let i = 0; i < 100; i++) store.incrementCounter();
+});
+
 const unsub = store.subscribe("counter", callback);
 store.dispose();
 ```
@@ -166,16 +173,14 @@ const { user_name, user_age } = useWasmFields(store, ["user_name", "user_age"]);
 | Region           |  Offset |  Size (B) | Contents                                          |
 | ---------------- | ------: | --------: | ------------------------------------------------- |
 | Header           |       0 |        96 | Atomic control words                              |
-| CMD ring         |      96 |     32768 | 256 × 128 B — UI → kernel commands                 |
-| LOG ring         |   32864 |      4096 | 1024 × 4 B — kernel → UI changed byte offsets      |
-| Reserved         |   36960 |      4000 | Unallocated gap; keeps regions page-aligned        |
-| State            |   40960 |      4096 | Fixed schema fields                               |
-| Dyn registry     |   45056 |      4096 | 256 × 16 B — runtime-defined fields                |
-| Dyn data         |   49152 |      4096 | Backing bytes for dynamic fields                  |
-| Undo log         |   53248 |     16384 | 128 × 128 B, depth capped at 100                  |
-| Slab heap        |   69632 |    262144 | Size-classed allocator for `str`/`slab`/`list`     |
-| Undo spill arena |  331776 |    131072 | Full pre/post state for oversized undo records     |
-| Slack            |  462848 |     61440 | Unallocated headroom                              |
+| CMD ring         |      96 |    131072 | 1024 × 128 B — UI → kernel commands                |
+| LOG ring         |  131168 |      4096 | 1024 × 4 B — kernel → UI changed byte offsets      |
+| State            |  139264 |       136 | Fixed schema fields                               |
+| Dyn registry     |  143360 |      4096 | 256 × 16 B — runtime-defined fields                |
+| Dyn data         |  147456 |      4096 | Backing bytes for dynamic fields                  |
+| Undo log         |  151552 |    16384 | 128 × 128 B, depth capped at 100                  |
+| Slab heap        |  167936 |    262144 | Size-classed allocator for `str`/`slab`/`list`     |
+| Undo spill arena |  430080 |    618496 | Full pre/post state for oversized undo records     |
 
 Run `pnpm gen:layout` to regenerate this table from `src/schema.js`.
 
