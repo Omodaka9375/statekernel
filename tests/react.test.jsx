@@ -1,6 +1,6 @@
 import { describe, it, expect, afterEach, beforeEach } from "vitest";
-import { StrictMode } from "react";
-import { render, cleanup, act, screen } from "@testing-library/react";
+import { StrictMode, useState } from "react";
+import { render, cleanup, act, screen, fireEvent } from "@testing-library/react";
 import { StateKernel } from "../src/store.js";
 import { useWasmField, useWasmFields } from "../src/react/index.js";
 import { createKernelWorker } from "./fixtures/workerAdapter.js";
@@ -228,5 +228,58 @@ describe("react/useWasmFields", () => {
     });
 
     expect(screen.getByTestId("multi").textContent).toBe("Charlie - 25");
+  });
+
+  it("invalidates the snapshot when the field list shrinks or swaps", async () => {
+    /** @type {{ current: string[] }} */
+    const fieldsRef = { current: ["user_name", "user_age"] };
+
+    function SwapDisplay() {
+      const [fields, setFields] = useState(fieldsRef.current);
+      const snap = useWasmFields(store, fields);
+      return (
+        <>
+          <button
+            data-testid="next"
+            onClick={() => {
+              // 2 fields -> swap one key (same length) -> shrink to 1.
+              const f = fieldsRef.current;
+              if (f.length === 2 && f[1] === "user_age") {
+                fieldsRef.current = ["user_name", "counter"];
+              } else if (f.length === 2) {
+                fieldsRef.current = ["user_name"];
+              } else {
+                fieldsRef.current = ["user_name", "user_age"];
+              }
+              setFields(fieldsRef.current);
+            }}
+          >
+            next
+          </button>
+          <div data-testid="swap">
+            {JSON.stringify(Object.keys(snap).sort())}
+          </div>
+        </>
+      );
+    }
+
+    render(<SwapDisplay />);
+    expect(screen.getByTestId("swap").textContent).toBe(
+      '["user_age","user_name"]',
+    );
+
+    // Same length, different keys: cached keys must not survive.
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("next"));
+    });
+    expect(screen.getByTestId("swap").textContent).toBe(
+      '["counter","user_name"]',
+    );
+
+    // Shrunk list: removed key must not survive.
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("next"));
+    });
+    expect(screen.getByTestId("swap").textContent).toBe('["user_name"]');
   });
 });

@@ -31,15 +31,14 @@ export function useWasmFields(store, fields) {
 
   /** @returns {Record<string, number | string | boolean | readonly number[]>} */
   const getSnapshot = useCallback(() => {
-    // A changed key set must invalidate the cached object: a shrunk list would
-    // otherwise keep returning stale keys (every remaining field compares
-    // equal, so `changed` would never flip and the removed key would survive
-    // forever), which breaks the useSyncExternalStore contract.
-    if (cacheRef.current) {
-      const cachedKeys = Object.keys(cacheRef.current);
-      if (cachedKeys.length !== fields.length) {
-        cacheRef.current = null;
-      }
+    // A changed key set must invalidate the cached object: a different list
+    // would otherwise keep returning stale keys (every overlapping field
+    // compares equal, so `changed` would never flip and the removed key
+    // would survive forever), which breaks the useSyncExternalStore contract.
+    // Compare the joined keys, not just the length: ["a","b"] -> ["b","c"]
+    // has the same length but a different key set.
+    if (cacheRef.current && Object.keys(cacheRef.current).join() !== fieldKeys) {
+      cacheRef.current = null;
     }
 
     const result = /** @type {Record<string, number | string | boolean | readonly number[]>} */ ({});
