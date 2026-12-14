@@ -20,6 +20,10 @@ export async function initKernel(sab) {
   const wantRust =
     typeof import.meta !== "undefined" && import.meta.env?.VITE_KERNEL === "rust";
 
+  // Loud marker: bench and demo must be able to prove which kernel booted;
+  // the silent JS fallback below has masked misconfigured --mode runs before.
+  console.info(`[kernel] booting ${wantRust ? "Rust/Wasm" : "JS"} kernel`);
+
   if (wantRust) {
     try {
       const mod = await import(
@@ -29,6 +33,7 @@ export async function initKernel(sab) {
       await mod.default();
       mod.boot(sab);
       mod.run_loop();
+      console.info("[kernel] Rust/Wasm kernel booted");
       return;
     } catch (err) {
       console.warn(
