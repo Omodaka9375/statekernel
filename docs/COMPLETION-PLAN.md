@@ -7,7 +7,7 @@
 > Baseline when this plan was written: `pnpm test` → **111 passed / 11 files**;
 > `pnpm check` → **not runnable** (`tsc` absent, no `tsconfig.json`).
 >
-> **Current:** `pnpm test` → **174 passed / 12 files** · `pnpm check` → **0 errors** ·
+> **Current:** `pnpm test` → **232 passed / 14 files** · `pnpm check` → **0 errors** ·
 > `pnpm build` → **0 errors** · `pnpm check:schema` → **fresh**.
 
 ---
@@ -33,7 +33,7 @@
 | S3      | P1  | ✅ done | Ownership table in `src/schema.js` (above `HDR`) and in `docs/PROTOCOL.md`; kernel header writes use `Atomics.store`. |
 | R1      | P0  | ✅ done | Full Rust port of every opcode (2026-12, see §8): SLAB_MULTI_WRITE, LIST_*, DEFINE_FIELD, SET_DYNAMIC/STR/SLAB, plus the whole spill/coalesce/redo machinery they need. |
 | R2      | P1  | ✅ done | `static mut` → thread-locals with `expect()`; `unwrap_unchecked` → `expect()` naming the header word; `debug_assert` bounds on byte accessors; `HDR.SHUTDOWN` exits run_loop cleanly. |
-| R3      | P1  | ⛔ open | No `pkg-node` build, no parity suite. A `--target web` wasm pkg **does** now exist (`rust-kernel/pkg/`), but no test executes the Rust kernel, so "drop-in" is still a claim, not a fact. |
+| R3      | P1  | ✅ done | `tests/parity.test.js` runs the same behaviour script on both kernels via `rust-kernel/pkg-node`; it has caught real Rust-port bugs (restoreReset variable fields, undo cursor advance). Rust half skips loudly when pkg-node is not built. |
 | T1      | P0  | ✅ done | `typescript` is a devDependency; `tsconfig.json` has `checkJs` + `strict` + `noUnusedLocals`; `pnpm check` is green with **zero suppressions** — every error was fixed, none silenced. |
 | T2      | P1  | ✅ done | `persistence.test.js` now asserts `expect(notified).toHaveBeenCalledTimes(1)`. |
 | T3      | P2  | ✅ done | `PROXY_MAP`, `#syncDynamicFields()`, and the unused `Panel.js` bindings/imports are gone. |
@@ -73,9 +73,9 @@ red**, which is what made them worth writing down.
 | Type-checking / strict TS | `pnpm check`  | **green**, `strict` + `checkJs` + `noUnusedLocals`, no `@ts-ignore` anywhere in `src/` or `tests/` |
 | Production build        | implicit        | green (was broken — see N3) |
 
-**The remaining critical path is Milestone C (R1 → R2 → R3) plus F3/F4.** Nothing
-in Milestone A or B is open except the Rust side of each item, which is exactly
-what the parity suite in R3 is meant to make visible.
+**Milestone C (R1 → R2 → R3) is closed** — the Rust port is complete and locked
+by the parity suite. The only open item in the plan is the Rust/Wasm benchmark
+run (F4's bench:rust tables remain historical).
 
 ---
 
