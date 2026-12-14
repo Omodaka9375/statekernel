@@ -333,7 +333,10 @@ export function App({ store }) {
             </div>
           </div>
           <div className="header-meta">
-            SAB {SAB_SIZE / 1024} KiB &middot; kernel: JS worker
+            SAB {SAB_SIZE / 1024} KiB &middot; kernel:{" "}
+            {import.meta.env?.VITE_KERNEL === "rust"
+              ? "Rust/Wasm"
+              : "JS worker"}
           </div>
         </header>
 
