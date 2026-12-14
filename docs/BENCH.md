@@ -20,6 +20,59 @@
 
 ## Latest runs - 2026-12-14 (JS kernel, undo OFF, Chrome 158, `--js-flags="--expose-gc"`, fresh profile)
 
+### Run 8 — Rust/Wasm kernel (4 runs; F4 of the completion plan, first measured Rust bench)
+
+Same methodology as Run 7. Served by `pnpm bench:rust` after fixing the
+`--mode rust` config gap (42fee8f); `VITE_KERNEL: "rust"` verified inlined in
+the served module, boot marker confirmed, wasm pkg present.
+
+```json
+[
+  { "b1": { "stateKernel": 0.31, "zustand": 0.31, "redux": 0.29 },
+    "b1b": { "stateKernel": 0.15, "zustand": 0.125, "redux": 0.26 },
+    "b2": { "stateKernel": 1272993.44, "zustand": 224207.71, "redux": 136621.35 },
+    "b3": { "stateKernel": 998.35, "zustand": 316.03, "redux": 5097.02 } },
+  { "b1": { "stateKernel": 0.36, "zustand": 0.115, "redux": 0.125 },
+    "b1b": { "stateKernel": 0.16, "zustand": 0.16, "redux": 0.20 },
+    "b2": { "stateKernel": 1960976.57, "zustand": 234312.76, "redux": 128865.15 },
+    "b3": { "stateKernel": 846.53, "zustand": 1202.44, "redux": 5278.57 } },
+  { "b1": { "stateKernel": 0.44, "zustand": 0.145, "redux": 0.135 },
+    "b1b": { "stateKernel": 0.08, "zustand": 0.13, "redux": 0.145 },
+    "b2": { "stateKernel": 2335084.65, "zustand": 227839.74, "redux": 130432.51 },
+    "b3": { "stateKernel": 841.17, "zustand": 366.37, "redux": 5384.05 } },
+  { "b1": { "stateKernel": 0.325, "zustand": 0.115, "redux": 0.145 },
+    "b1b": { "stateKernel": 0.20, "zustand": 0.17, "redux": 0.325 },
+    "b2": { "stateKernel": 1751160.14, "zustand": 223301.51, "redux": 130881.49 },
+    "b3": { "stateKernel": 832.22, "zustand": 1202.32, "redux": 4841.63 } }
+]
+```
+
+| Scenario                        | Rust/Wasm SK     | JS SK (Run 7)   | Zustand        | Redux         |
+| ------------------------------- | ---------------- | --------------- | -------------- | ------------- |
+| B1: 10k subs on 1 field (ms)    | 0.31 - 0.44      | 0.36 - 0.41     | 0.12 - 0.31    | 0.13 - 0.29   |
+| B1b: 10k subs / 10 fields (ms) | 0.08 - 0.20      | 0.08 - 0.10     | 0.13 - 0.17    | 0.15 - 0.33   |
+| B2: 100k mutations (ops/s)      | 1,272,993 - 2,335,085 | 2,137,437 - 2,249,466 | 223,302 - 234,313 | 128,865 - 136,621 |
+| B3: heap peak (KB)              | 832 - 998        | 833 - 892       | 316 - 1202\*   | 4842 - 5384   |
+
+\* Zustand B3 split 316/366 in two runs and 1202 in two others — GC timing
+artifact (forced GC did not run before the baseline in some reps), not a real
+bimodal distribution; treat ~350-400 KB as the honest value per Run 7.
+
+### Run 8 verdicts (Rust vs JS kernel)
+
+- **B2: Rust/Wasm holds the win at 5.6x-10x Zustand**, but is slower and
+  noisier than the JS kernel (median ~1.86M vs 2.2M ops/s, spread 1.27M-2.35M
+  vs 2.14M-2.25M). The wasm boundary (JS glue per command + linear-memory
+  bounds checks) costs what the Rust code saves on simple INCREMENT_COUNTER
+  ops. Expected: wasm wins on compute-heavy commands (slab copies, undo
+  spill), not on 1-word mutations. JS kernel remains the default; the Rust
+  kernel is parity-locked, not a performance upgrade.
+- **B1/B1b: within noise of JS** — latency paths are dominated by the worker
+  round-trip and subscriber dispatch, identical in both kernels.
+- **B3: ~equal** (832-998 KB vs JS 833-892); the ~1 MiB SAB dominates both.
+- F4 is closed: the Rust tables are no longer historical.
+
+
 Run 7. First run with forced GC (B3 `forceGC()` actually works now) and the
 2026-12-14 methodology changes (B1b, MessageChannel drain wait, 1024-slot ring).
 Runs 1-6 below are NOT comparable to these numbers.

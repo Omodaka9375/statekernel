@@ -74,8 +74,9 @@ red**, which is what made them worth writing down.
 | Production build        | implicit        | green (was broken — see N3) |
 
 **Milestone C (R1 → R2 → R3) is closed** — the Rust port is complete and locked
-by the parity suite. The only open item in the plan is the Rust/Wasm benchmark
-run (F4's bench:rust tables remain historical).
+by the parity suite. F4 (Rust/Wasm bench) is closed as of Run 8 in BENCH.md:
+Rust holds the B2 win at 5.6x-10x Zustand but is ~15% below the JS kernel on
+simple mutations; JS remains the default kernel.
 
 ---
 
