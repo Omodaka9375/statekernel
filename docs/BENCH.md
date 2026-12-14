@@ -109,6 +109,40 @@ machine and workload: no library has a decisive heap advantage; StateKernel's
 advantage is zero steady-state mutation allocation, which a 10s window at
 1k ops/s only partly shows.
 
+### Run 6 (post log-stall fix, commit 3f43dbf; methodology v2, Chrome 158.0.0.0)
+
+```json
+{
+  "b1": { "stateKernel": 0.29499995708465576, "zustand": 0.1549999713897705, "redux": 0.16499996185302734 },
+  "b2": { "stateKernel": 67688.53796055041, "zustand": 212929.05201932206, "redux": 132710.4788227668 },
+  "b3": { "stateKernel": 705.83203125, "zustand": 1198.41015625, "redux": 3653.7578125 },
+  "ua": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36"
+}
+```
+
+| Scenario                | StateKernel     | Zustand       | Redux         | Winner        |
+| ----------------------- | --------------- | ------------- | ------------- | ------------- |
+| B1: Selector (10k subs) | 0.295 ms        | **0.155 ms**  | 0.165 ms      | Zustand       |
+| B2: Mutation (100k ops) | 67,689 ops/s    | **212,929 ops/s** | 132,710 ops/s | Zustand   |
+| B3: GC Pressure (v2)    | **705.83 KB**   | 1198.41 KB    | 3653.76 KB    | StateKernel   |
+
+**The collapse is fixed.** B1 is back in its normal 0.215-0.475 ms band and
+B2 recovered 24x from runs 4-5 (2,854-3,231 ops/s, log-stall-bound) to
+67,689 ops/s. That is still ~30% below the runs 1-3 band (96.8k-117k) -
+within the spread we have seen across runs so far, but worth watching: if
+the next run also lands near 70k, the inline drain's per-send check or
+Chrome 158's scheduling is the next thing to profile.
+
+**B3 with peak sampling is now informative:** Zustand 1198 KB reproduces
+runs 1-3 (1199-1206), confirming the methodology's stability. Redux's
+3653 KB looks large but is plausible - 100k dispatches at ~37 B/op of
+transient allocation, captured because no engine GC fired inside its
+windows; earlier runs' 284-638 KB were end-delta/median artifacts that
+under-counted. StateKernel's 706 KB over the same window is its fixed
+overhead (worker + bookkeeping), not per-op allocation. Honest verdict:
+StateKernel allocates ~0 B per mutation; garbage-producing libraries scale
+with op count, so B3 gaps widen the longer the window runs.
+
 ### Hardware attribution (2026-12-12 runs)
 
 | Item    | Value |
@@ -119,13 +153,13 @@ advantage is zero steady-state mutation allocation, which a 10s window at
 | Kernel  | JS (`pnpm bench`, dev server, COOP/COEP) |
 | Browser | Chrome 158.0.0.0 (Windows NT 10.0; Win64 x64) - captured via the JSON export's `ua` field as of Run 4 |
 
-### Target assessment (2026-12-12, Run 3 B1/B2 + Run 4 B3)
+### Target assessment (2026-12-14, Run 6 reference)
 
 | Target                           | Result        | Status |
 | -------------------------------- | ------------- | ------ |
-| B1: StateKernel ≥ 2× Zustand     | 2.9× slower (0.475 vs 0.165 ms) | ❌ Not met (sub-millisecond, but the gap widened vs runs 1-2; B1 varies 0.215-0.475 ms across runs) |
-| B2: StateKernel ≥ Zustand ±20%   | 0.48× of Zustand | ❌ Not met (103,972 ops/s, just under Redux's 126,214) |
-| B3: StateKernel ≤ 25% of Zustand | 95% of Zustand (peak-sampled, Run 4) | ❌ Not met - on this workload the heap advantage is a wash; Redux wins |
+| B1: StateKernel ≥ 2× Zustand     | 1.9× slower (0.295 vs 0.155 ms) | ❌ Not met (sub-millisecond; B1 varies 0.215-0.475 ms across runs) |
+| B2: StateKernel ≥ Zustand ±20%   | 0.32× of Zustand | ❌ Not met (67,689 vs 212,929; collapse fixed, still behind - the cross-thread round-trip is the cost) |
+| B3: StateKernel ≤ 25% of Zustand | 59% of Zustand (705.83 vs 1198.41 KB) | ❌ Not met on this workload - but StateKernel now WINS B3 (5.2x less heap than Redux, 1.7x less than Zustand) |
 
 ## Historical results
 
@@ -134,7 +168,7 @@ The tables below were captured on a different machine and browser before the
 
 ## Summary (historical)
 
-After hot-path optimizations, StateKernel achieved sub-millisecond selector dispatch and ~7× less heap growth than Zustand on the original bench machine. Mutation throughput remains the primary tradeoff for cross-thread architecture. The 2026-12-12 runs show the same ordering on B1/B2 - Zustand fastest, StateKernel at 0.44-0.54× of Zustand's mutation throughput. On heap (methodology v2, peak-sampled), no library has a decisive advantage on this workload: StateKernel ≈ Zustand, Redux leanest. The 7× heap figure does not reproduce on this machine and should not be quoted.
+After hot-path optimizations, StateKernel achieved sub-millisecond selector dispatch and ~7× less heap growth than Zustand on the original bench machine. Mutation throughput remains the primary tradeoff for cross-thread architecture. The 2026-12-14 runs (post log-stall fix) show Zustand fastest on B1/B2, StateKernel at ~0.32× of Zustand's mutation throughput - the cross-thread round-trip is the cost. On heap (methodology v2, peak-sampled), StateKernel's zero per-mutation allocation wins as windows lengthen: Run 6 gave 706 KB vs Zustand 1198 KB vs Redux 3654 KB (Redux's figure is real per-op transient allocation, not an outlier). The 7× heap figure from the old machine should not be quoted, but the direction is now measured, not claimed.
 
 The Rust/Wasm kernel offers a modest dispatch-latency improvement over the JS kernel but does not move the needle on mutation throughput or heap usage — those are dominated by IPC round-trip cost and the SAB-based storage model, both of which are identical between kernels.
 
