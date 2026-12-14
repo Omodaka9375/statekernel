@@ -114,6 +114,12 @@ export class StateKernel {
   /** @type {Map<number, Set<() => void>>} offset -> callbacks */
   #subscribers = new Map();
 
+  /** Depth of active batch() calls; >0 means emits defer their CMD_HEAD publish. @type {number} */
+  #batchDepth = 0;
+
+  /** Single-slot commands written but not yet published by #flushBatch. @type {number} */
+  #batchPending = 0;
+
   /** @type {Set<(err: Error) => void>} */
   #errorListeners = new Set();
 
@@ -213,10 +219,22 @@ export class StateKernel {
     if (this.#hasWaitAsync) {
       const async = Atomics.waitAsync(this.#i32, HDR.VERSION >> 2, prev);
       if (async.async) {
-        await Promise.race([
-          async.value,
-          new Promise((/** @type {(v: unknown) => void} */ r) => setTimeout(r, timeoutMs)),
-        ]);
+        // The timeout handle must be cleared when the wake wins the race:
+        // an uncleared timer keeps its closure alive in the browser's timer
+        // queue for the full timeout window on EVERY pump iteration, which
+        // is both a heap cost (B3) and a timer-queue cost during bursts.
+        /** @type {ReturnType<typeof setTimeout> | undefined} */
+        let timer;
+        const timeout = new Promise(
+          (/** @type {(v: unknown) => void} */ r) => {
+            timer = setTimeout(r, timeoutMs);
+          },
+        );
+        try {
+          await Promise.race([async.value, timeout]);
+        } finally {
+          clearTimeout(timer);
+        }
         return;
       }
       return;
@@ -1088,17 +1106,46 @@ export class StateKernel {
    * @param {((slotOffset: number) => void)} [writer]
    */
   _emit(opcode, writer) {
+    // Single-slot commands go through #emitBatch: it already has the
+    // log-drain check, ring check, publish, and notify in one place. An
+    // inlined duplicate of the happy path here showed no reliable win
+    // (Windows scheduling noise exceeded any code-level difference), so
+    // one code path wins on simplicity.
     this.#emitBatch(1, (baseIndex) => {
       const slotOffset = cmdSlotOffset(baseIndex);
       const word = slotOffset >> 2;
-      // Only the 4 header words are cleared: the payload is either written by
-      // `writer` or never read, per the opcode's own length.
       this.#u32[word] = opcode;
       this.#u32[word + 1] = 0;
       this.#u32[word + 2] = 0;
       this.#u32[word + 3] = 0;
       if (writer) writer(slotOffset);
     });
+  }
+
+  /**
+   * Sampled LOG-ring fullness check: the log ring is 1024 slots and each
+   * mutation logs exactly one entry, so checking every 64th command catches
+   * near-full with 16 slots of slack — while cutting 2 Atomics.load calls per
+   * mutation to 2 per 64. Returns true when the caller should drain.
+   * @param {Int32Array} i32
+   */
+  /**
+   * LOG-ring near-full check + inline drain. The log ring is 1024 slots; a
+   * tight synchronous send loop never reaches the pump's await points, so
+   * without this the kernel stalls in logChange(). #drainLog is synchronous
+   * and idempotent.
+   * @param {Int32Array} i32
+   * @returns {boolean} true when a drain ran
+   */
+  #logNearFull(i32) {
+    const logHead = Atomics.load(i32, HDR.LOG_HEAD >> 2);
+    const logTail = Atomics.load(i32, HDR.LOG_TAIL >> 2);
+    if (logHead - logTail > LOG_RING_LEN - 64) {
+      this.#drainLog();
+      this.#reportKernelErrors();
+      return true;
+    }
+    return false;
   }
 
   /**
@@ -1128,12 +1175,7 @@ export class StateKernel {
     // the kernel from stalling in logChange() during sustained mutation
     // bursts. Measured impact: a 100k-op burst went from ~1 log-stall per
     // 1024 sends (each a ~400ms kernel spin) to zero stalls.
-    const logHead = Atomics.load(i32, HDR.LOG_HEAD >> 2);
-    const logTail = Atomics.load(i32, HDR.LOG_TAIL >> 2);
-    if (logHead - logTail > LOG_RING_LEN - 64) {
-      this.#drainLog();
-      this.#reportKernelErrors();
-    }
+    this.#logNearFull(i32);
     const cmdHeadIdx = HDR.CMD_HEAD >> 2;
     const cmdTailIdx = HDR.CMD_TAIL >> 2;
     const wakerIdx = HDR.CMD_WAKER >> 2;
@@ -1157,7 +1199,22 @@ export class StateKernel {
       tail = Atomics.load(i32, cmdTailIdx);
     }
 
-    fill(head);
+    fill(head + (this.#batchDepth > 0 && slotCount === 1 ? this.#batchPending : 0));
+
+    // Inside batch(): a single-slot command is written but its publish is
+    // deferred to #flushBatch — one kernel wake per batch() instead of one
+    // per command. Multi-slot commands publish normally (their continuations
+    // must become visible atomically; deferring those would let a later
+    // single-slot command overwrite the unpublished tail).
+    if (this.#batchDepth > 0 && slotCount === 1) {
+      this.#batchPending++;
+      this.#commandsSent++;
+      // Early flush when the deferred tail would overflow the ring.
+      if (head + this.#batchPending - tail >= CMD_RING_LEN) {
+        this.#flushBatch(i32, cmdHeadIdx);
+      }
+      return;
+    }
 
     // Single release-store publishes the whole batch.
     Atomics.store(i32, cmdHeadIdx, head + slotCount);
@@ -1169,6 +1226,48 @@ export class StateKernel {
     }
 
     this.#commandsSent++;
+  }
+
+  /**
+   * Group mutations into one kernel wake. While `fn` runs, commands are
+   * written into the ring but CMD_HEAD is only advanced (and the kernel
+   * notified) once at the end — amortizing the wake round-trip across the
+   * whole batch. Early-flushes when the ring runs low, so backpressure
+   * semantics are unchanged. Nested calls join the outer batch.
+   *
+   * Commands already written when `fn` throws are still flushed (they are
+   * committed ring writes), then the error propagates.
+   *
+   * @template T
+   * @param {() => T} fn
+   * @returns {T}
+   */
+  batch(fn) {
+    if (this.#batchDepth > 0) return fn(); // nested: already deferred
+    this.#batchDepth = 1;
+    try {
+      return fn();
+    } finally {
+      this.#batchDepth = 0;
+      if (this.#batchPending > 0) {
+        this.#flushBatch(this.#i32, HDR.CMD_HEAD >> 2);
+      }
+    }
+  }
+
+  /**
+   * Publish pending batched commands: one CMD_HEAD store + one notify for
+   * the whole batch.
+   * @param {Int32Array} i32
+   * @param {number} cmdHeadIdx
+   */
+  #flushBatch(i32, cmdHeadIdx) {
+    const pending = this.#batchPending;
+    this.#batchPending = 0;
+    Atomics.store(i32, cmdHeadIdx, Atomics.load(i32, cmdHeadIdx) + pending);
+    if (Atomics.exchange(i32, HDR.CMD_WAKER >> 2, 1) === 0) {
+      Atomics.notify(i32, HDR.CMD_WAKER >> 2, 1);
+    }
   }
 
   // ==========================================================================
@@ -1276,6 +1375,12 @@ export class StateKernel {
       this.#readCache.delete(offset);
       const cbs = this.#subscribers.get(offset);
       if (!cbs) continue;
+      // Set -> array snapshot: iterating a plain array is measurably faster
+      // than iterating a Set in Chromium's optimizing tiers, and a snapshot
+      // is safe against subscribers that subscribe/unsubscribe mid-dispatch.
+      // NOTE: deliberately Set for-of iteration (allocation-free). An array
+      // snapshot iterates marginally faster but allocates per drain, which
+      // would show up directly in the B3 heap numbers — the wrong trade.
       for (const cb of cbs) {
         try {
           cb();

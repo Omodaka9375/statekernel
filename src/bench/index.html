@@ -135,6 +135,7 @@
     <div class="controls">
       <button id="run-all">Run All Benchmarks</button>
       <button id="run-b1">B1: Selector</button>
+      <button id="run-b1b">B1b: Selective</button>
       <button id="run-b2">B2: Mutation</button>
       <button id="run-b3">B3: GC Pressure</button>
     </div>
@@ -154,7 +155,14 @@
       </thead>
       <tbody>
         <tr id="b1-row">
-          <td>B1: Selector (10k subs)</td>
+          <td>B1: Selector (10k subs, 1 field)</td>
+          <td>-</td>
+          <td>-</td>
+          <td>-</td>
+          <td>-</td>
+        </tr>
+        <tr id="b1b-row">
+          <td>B1b: Selector (10k subs, 10 fields, mutate 1)</td>
           <td>-</td>
           <td>-</td>
           <td>-</td>

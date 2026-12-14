@@ -15,7 +15,7 @@ import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { StateKernel } from "../src/store.js";
 import { createKernelWorker } from "./fixtures/workerAdapter.js";
-import { HDR } from "../src/schema.js";
+import { HDR, FIELDS } from "../src/schema.js";
 
 const PKG_NODE = resolve(import.meta.dirname, "../rust-kernel/pkg-node/statekernel.js");
 const hasRustPkg = existsSync(PKG_NODE);
@@ -249,7 +249,7 @@ function behaviorSuite(label, makeStore, enabled) {
       await settle(store);
       expect(store.getUndoDepth().retained).toBe(100);
       const u32 = new Uint32Array(store._sab);
-      expect(u32[41028 >> 2]).toBe(20);
+      expect(u32[FIELDS.user_age.offset >> 2]).toBe(20);
     });
 
     it("numeric types (f32/f64/i32/bool) round-trip and undo/redo", async () => {

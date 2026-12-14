@@ -4,6 +4,7 @@
  */
 
 import { StateKernel } from "../store.js";
+import { CMD_RING_LEN } from "../schema.js";
 import { usedJSHeapSize, forceGC } from "./heap.js";
 import { runZustandBenchmarks } from "./zustand-baseline.js";
 import { runReduxBenchmarks } from "./redux-baseline.js";
@@ -99,6 +100,7 @@ export class BenchRow {
 
 export const results = {
   b1: new BenchRow(),
+  b1b: new BenchRow(),
   b2: new BenchRow(),
   b3: new BenchRow(),
   // So a pasted JSON export carries its own environment (the BENCH.md
@@ -164,6 +166,7 @@ function updateTable() {
   };
 
   updateRow("b1-row", results.b1, "ms", true);
+  updateRow("b1b-row", results.b1b, "ms", true);
   updateRow("b2-row", results.b2, "ops/s", false);
   updateRow("b3-row", results.b3, "KB", true);
 
@@ -227,6 +230,76 @@ async function benchB1_StateKernel() {
   return end - start;
 }
 
+/**
+ * B1b: Selective subscribers — 10 fields, 10k subscribers spread evenly,
+ * mutate ONE field. StateKernel notifies only the 1k subscribers of the
+ * mutated field; Zustand/Redux notify all 10k regardless. This is the
+ * architectural scenario B1 cannot show.
+ * @returns {Promise<number>} ms from mutation to the last fired callback
+ *   of the MUTATED field
+ */
+async function benchB1b_StateKernel() {
+  setStatus("B1b: Selective subscribers (10 fields)...", true);
+
+  const store = new StateKernel({ undo: false });
+  await store.ready();
+
+  // 10 mutable fields; counter is the one we mutate.
+  const fields = [
+    "user_id", "user_name", "user_age", "counter", "permissions",
+    "balance", "delta", "active", "price", "last_seen",
+  ];
+  const perField = B1_SUBSCRIBER_COUNT / fields.length; // 1000 each
+
+  let callCount = 0;
+  /** @type {(() => void) | null} */
+  let resolveBatch = null;
+  for (const f of fields) {
+    const isCounter = f === "counter";
+    const n = isCounter ? perField - 1 : perField;
+    for (let i = 0; i < n; i++) {
+      store.subscribe(f, () => {
+        callCount++;
+      });
+    }
+    if (isCounter) {
+      // Sentinel as the LAST counter subscriber.
+      store.subscribe(f, () => {
+        callCount++;
+        resolveBatch?.();
+      });
+    }
+  }
+
+  /** @returns {Promise<void>} */
+  const nextBatch = () =>
+    new Promise((/** @type {(v: void) => void} */ r) => {
+      resolveBatch = () => r();
+    });
+
+  // Warm up
+  const warmup = nextBatch();
+  store.incrementCounter();
+  await warmup;
+  resolveBatch = null;
+  callCount = 0;
+
+  // Mutate ONE field; only its 1k subscribers (plus sentinel) fire.
+  const start = performance.now();
+  const done = nextBatch();
+  store.incrementCounter();
+  await done;
+  const end = performance.now();
+
+  if (callCount !== perField) {
+    console.warn(`bench B1b: expected ${perField} callbacks, got ${callCount}`);
+  }
+
+  store.dispose();
+
+  return end - start;
+}
+
 async function benchB2_StateKernel() {
   setStatus('B2: Mutation throughput test...', true);
 
@@ -237,8 +310,14 @@ async function benchB2_StateKernel() {
   const HEAD_IDX = 0; // HDR.CMD_HEAD >> 2
   const TAIL_IDX = 1; // HDR.CMD_TAIL >> 2
 
-  // Wait for kernel to drain the ring before sending more
-  // Uses setTimeout to actually yield to event loop
+  // Wait for kernel to drain the ring before sending more.
+  // MessageChannel macrotask, NOT setTimeout: Chrome clamps chained
+  // setTimeout(0) calls to 4ms after 5 levels, which throttled this very
+  // poll and made StateKernel's B2 numbers 16x more yield-bound than the
+  // Zustand/Redux loops (which yield only once per 1000 ops).
+  // MessageChannel yields a macrotask with no timer clamp and no timer
+  // allocation, so the yield cost matches what the baselines pay.
+  const drainChan = new MessageChannel();
   /**
    * @param {number} targetSpace
    * @returns {Promise<void>}
@@ -253,11 +332,15 @@ async function benchB2_StateKernel() {
           // Deadline hit: give up rather than deadlock on a wedged kernel.
           resolve();
         } else {
-          setTimeout(check, 0);
+          drainChan.port1.onmessage = check;
+          drainChan.port2.postMessage(0);
         }
       };
       check();
     });
+
+  const RING_NEAR_FULL = CMD_RING_LEN - 256; // wait when <256 free slots
+  const RING_DRAIN_TARGET = 256; // resume when >=256 free slots
 
   const start = performance.now();
   let successCount = 0;
@@ -269,8 +352,8 @@ async function benchB2_StateKernel() {
       const head = Atomics.load(i32, HEAD_IDX);
       const tail = Atomics.load(i32, TAIL_IDX);
       // If ring more than 75% full, wait for it to drain to 25%
-      if (head - tail > 192) {
-        await waitForDrain(64);
+      if (head - tail > RING_NEAR_FULL) {
+        await waitForDrain(RING_DRAIN_TARGET);
       }
     }
 
@@ -279,7 +362,7 @@ async function benchB2_StateKernel() {
       successCount++;
     } catch {
       // Hard backpressure - wait for drain
-      await waitForDrain(64);
+      await waitForDrain(RING_DRAIN_TARGET);
       try {
         store.incrementCounter();
         successCount++;
@@ -357,6 +440,13 @@ async function runAllBenchmarks() {
     results.b1.redux = await runReduxBenchmarks.b1(B1_SUBSCRIBER_COUNT);
     updateTable();
 
+    // B1b
+    setStatus("Running B1b: Selective subscribers...", true);
+    results.b1b.stateKernel = await benchB1b_StateKernel();
+    results.b1b.zustand = await runZustandBenchmarks.b1b(B1_SUBSCRIBER_COUNT);
+    results.b1b.redux = await runReduxBenchmarks.b1b(B1_SUBSCRIBER_COUNT);
+    updateTable();
+
     // B2
     setStatus("Running B2: Mutation throughput...", true);
     results.b2.stateKernel = await benchB2_StateKernel();
@@ -408,6 +498,24 @@ document.getElementById("run-b1")?.addEventListener("click", async () => {
     results.b1.redux = await runReduxBenchmarks.b1(B1_SUBSCRIBER_COUNT);
     updateTable();
     setStatus("B1 complete!");
+  } catch (err) {
+    setStatus(`Error: ${err instanceof Error ? err.message : String(err)}`);
+    console.error(err);
+  } finally {
+    buttons.forEach((b) => (b.disabled = false));
+  }
+});
+
+document.getElementById("run-b1b")?.addEventListener("click", async () => {
+  const buttons = document.querySelectorAll("button");
+  buttons.forEach((b) => (b.disabled = true));
+  try {
+    setStatus("Running B1b...", true);
+    results.b1b.stateKernel = await benchB1b_StateKernel();
+    results.b1b.zustand = await runZustandBenchmarks.b1b(B1_SUBSCRIBER_COUNT);
+    results.b1b.redux = await runReduxBenchmarks.b1b(B1_SUBSCRIBER_COUNT);
+    updateTable();
+    setStatus("B1b complete!");
   } catch (err) {
     setStatus(`Error: ${err instanceof Error ? err.message : String(err)}`);
     console.error(err);

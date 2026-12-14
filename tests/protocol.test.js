@@ -70,8 +70,8 @@ import {
 // from another constant is asserted against that constant, so retuning the
 // layout retargets this file in one place.
 describe("layout/anchors", () => {
-  it("SAB is 512 KiB", () => {
-    expect(SAB_SIZE).toBe(524288);
+  it("SAB is 1 MiB", () => {
+    expect(SAB_SIZE).toBe(1048576);
   });
 
   it("header starts at 0 and is 96 bytes", () => {
@@ -79,9 +79,9 @@ describe("layout/anchors", () => {
     expect(HEADER_SIZE).toBe(96);
   });
 
-  it("command slot is 128 bytes with 256 slots", () => {
+  it("command slot is 128 bytes with 1024 slots", () => {
     expect(CMD_SLOT_SIZE).toBe(128);
-    expect(CMD_RING_LEN).toBe(256);
+    expect(CMD_RING_LEN).toBe(1024);
   });
 
   it("change-log slot is 4 bytes with 1024 slots", () => {
@@ -211,7 +211,7 @@ describe("layout/batching", () => {
   });
 
   it("a batch can never fill the ring", () => {
-    expect(CMD_BATCH_MAX_SLOTS * 2).toBe(CMD_RING_LEN);
+    expect(CMD_BATCH_MAX_SLOTS * 2).toBeLessThanOrEqual(CMD_RING_LEN);
   });
 
   it("batchSlotsFor covers the documented maximum", () => {

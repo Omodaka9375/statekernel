@@ -53,10 +53,13 @@ export const SNAPSHOT_HEADER_SIZE = SNAPSHOT_HEADER_WORDS * 4; // 32
 
 /**
  * Total SharedArrayBuffer size in bytes.
- * Control regions (rings + state + dyn + undo) ≈ 70 KiB, then 256 KiB slab
- * heap, then 128 KiB undo spill arena = 462 KiB used, 60 KiB slack.
+ * Control regions (rings + state + dyn + undo) ≈ 100 KiB (1024-slot command
+ * ring), then 256 KiB slab heap, then 128 KiB undo spill arena ≈ 484 KiB used.
+ * 512 KiB was the old fit for a 256-slot ring; with the 1024-slot ring the
+ * layout invariant needs 1 MiB, which keeps ~540 KiB of headroom and is still
+ * a fixed, one-time allocation.
  */
-export const SAB_SIZE = 524288; // 512 KiB
+export const SAB_SIZE = 1048576; // 1 MiB
 
 /** Slab heap size (variable-length data) */
 export const SLAB_SIZE = 262144; // 256 KiB
@@ -91,14 +94,14 @@ export const HEADER_SIZE = 96;
  * Ring buffer size exponents (power-of-2 sizing allows bitmask-based wraparound).
  * Change these to retune the memory layout — everything else derives.
  */
-export const CMD_RING_LEN_LOG2 = 8; // 2^8 = 256 slots
+export const CMD_RING_LEN_LOG2 = 10; // 2^10 = 1024 slots (was 256; the larger ring amortizes kernel wakes further and keeps B2-style bursts off the backpressure path entirely; +32 KiB still fits the 512 KiB SAB)
 export const LOG_RING_LEN_LOG2 = 10; // 2^10 = 1024 slots
 
 /** Command ring: SPSC slots for incoming mutations */
 export const CMD_RING_OFFSET = HEADER_OFFSET + HEADER_SIZE; // 96
 export const CMD_SLOT_SIZE = 128;
-export const CMD_RING_LEN = 1 << CMD_RING_LEN_LOG2; // 256
-export const CMD_RING_SIZE = CMD_SLOT_SIZE * CMD_RING_LEN; // 32768
+export const CMD_RING_LEN = 1 << CMD_RING_LEN_LOG2; // 1024
+export const CMD_RING_SIZE = CMD_SLOT_SIZE * CMD_RING_LEN; // 131072
 
 /**
  * Maximum slots a single atomic batch may occupy.
@@ -107,7 +110,7 @@ export const CMD_RING_SIZE = CMD_SLOT_SIZE * CMD_RING_LEN; // 32768
  * continuations. Capping a batch at half the ring guarantees a batch can never
  * fill the ring and deadlock the producer.
  */
-export const CMD_BATCH_MAX_SLOTS = CMD_RING_LEN / 2; // 128
+export const CMD_BATCH_MAX_SLOTS = Math.min(CMD_RING_LEN / 2, 128); // 128; capped so CMD_BATCH_MAX_PAYLOAD (15,860 B) still fits the largest slab size class
 
 /** Change-log ring: SPSC slots for mutated byte offsets */
 export const LOG_RING_OFFSET = CMD_RING_OFFSET + CMD_RING_SIZE; // 32864

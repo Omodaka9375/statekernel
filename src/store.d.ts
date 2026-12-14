@@ -120,6 +120,15 @@ export class StateKernel {
   setDynamicSlab(name: string, value: string): void;
   listDynamicFields(): DynamicFieldInfo[];
 
+  /**
+   * Group mutations into one kernel wake: commands written during `fn` are
+   * published (CMD_HEAD advance + notify) once at the end instead of once
+   * per command. Early-flushes if the command ring runs low; nested calls
+   * join the outer batch. Commands already written when `fn` throws are
+   * still flushed, then the error propagates.
+   */
+  batch<T>(fn: () => T): T;
+
   // ---- undo / redo ------------------------------------------------------------
 
   undo(): void;

@@ -42,18 +42,23 @@ const t0 = performance.now();
 let successCount = 0;
 let hardWaits = 0;
 
+// Fixed in-flight thresholds (NOT derived from ring size) so this probe
+// compares store builds fairly regardless of CMD_RING_LEN.
+const NEAR_FULL = 200;
+const DRAIN_TO = 100;
+
 for (let i = 0; i < N; i++) {
   if ((i & 63) === 0) {
     const head = Atomics.load(i32, HEAD_IDX);
     const tail = Atomics.load(i32, TAIL_IDX);
-    if (head - tail > 192) await waitForDrain(64);
+    if (head - tail > NEAR_FULL) await waitForDrain(DRAIN_TO);
   }
   try {
     store.incrementCounter();
     successCount++;
   } catch {
     hardWaits++;
-    await waitForDrain(64);
+    await waitForDrain(DRAIN_TO);
     try {
       store.incrementCounter();
       successCount++;

@@ -5,6 +5,19 @@
 > `SharedArrayBuffer` + `crossOriginIsolated`, served via COOP/COEP by Vite).
 > Click "Run All Benchmarks" and paste the "Raw JSON" output into this doc.
 
+> **2026-12-14 methodology changes (apply to Run 7+):**
+> - New **B1b** scenario: 10k subscribers spread over 10 fields, mutate ONE
+>   field. StateKernel notifies only that field's ~1k subscribers;
+>   Zustand/Redux fire all 10k listeners on every change. B1b measures the
+>   fan-out cost that B1 (all subscribers on one field) cannot show.
+> - StateKernel's B2 drain wait uses a `MessageChannel` macrotask instead of
+>   `setTimeout(0)`: Chrome clamps chained `setTimeout(0)` to 4ms after 5
+>   nested calls, which previously throttled only StateKernel's loop
+>   (Zustand/Redux yield once per 1000 ops).
+> - Command ring grew 256 -> 1024 slots (SAB now 1 MiB), so bursts sit
+>   further from the backpressure path.
+> - Runs 1-6 numbers below predate these changes and are not comparable.
+
 ## Latest runs - 2026-12-12 (JS kernel, default config: undo ON, Chrome)
 
 ### Run 1

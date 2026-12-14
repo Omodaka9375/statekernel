@@ -101,8 +101,47 @@ async function benchB3(durationMs, opsPerSec) {
   return Math.max(0, (finalHeap - initialHeap) / 1024);
 }
 
+/**
+ * B1b: Selective subscribers - 10 fields, mutate 1.
+ * Redux notifies every store.subscribe() listener on every dispatch, so
+ * all 10k callbacks fire even though only slice f0 changed.
+ * @param {number} subscriberCount
+ * @returns {number} ms
+ */
+function benchB1b(subscriberCount) {
+  const slice = createSlice({
+    name: "fields",
+    initialState: { f0: 0, f1: 0, f2: 0, f3: 0, f4: 0, f5: 0, f6: 0, f7: 0, f8: 0, f9: 0 },
+    reducers: {
+      setF0: (state, action) => {
+        state.f0 = action.payload;
+      },
+    },
+  });
+  const store = configureStore({ reducer: { fields: slice.reducer } });
+
+  let callCount = 0;
+  for (let i = 0; i < subscriberCount; i++) {
+    store.subscribe(() => {
+      callCount++;
+    });
+  }
+
+  // Warm up
+  store.dispatch(slice.actions.setF0(1));
+  callCount = 0;
+
+  // Mutate ONE field; all 10k listeners still fire.
+  const start = performance.now();
+  store.dispatch(slice.actions.setF0(2));
+  const end = performance.now();
+
+  return end - start;
+}
+
 export const runReduxBenchmarks = {
   b1: benchB1,
+  b1b: benchB1b,
   b2: benchB2,
   b3: benchB3,
 };

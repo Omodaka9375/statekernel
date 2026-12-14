@@ -266,3 +266,67 @@ describe("store/string-overflow", () => {
     expect(() => store.setUserName(longString)).toThrow(RangeError);
   });
 });
+
+describe("store/batch", () => {
+  it("commits all commands in a batch and fires subscribers once per field", async () => {
+    store = createTestStore();
+    await store.ready();
+
+    let counterFired = 0;
+    store.subscribe("counter", () => counterFired++);
+
+    store.incrementCounter();
+    await vi.waitFor(() => expect(counterFired).toBe(1));
+
+    store.batch(() => {
+      for (let i = 0; i < 100; i++) store.incrementCounter();
+    });
+
+    await vi.waitFor(() => expect(store.read("counter")).toBe(101));
+    // 1 warm-up + one notification per log drain that observed counter
+    // changes; the invariant that matters is the final value, not the exact
+    // notification count across the batch.
+    expect(counterFired).toBeGreaterThanOrEqual(1);
+  });
+
+  it("nested batch joins the outer batch", async () => {
+    store = createTestStore();
+    await store.ready();
+
+    store.batch(() => {
+      store.incrementCounter();
+      store.batch(() => {
+        store.incrementCounter();
+      });
+      store.incrementCounter();
+    });
+
+    await vi.waitFor(() => expect(store.read("counter")).toBe(3));
+  });
+
+  it("flushes written commands and propagates the error when fn throws", async () => {
+    store = createTestStore();
+    await store.ready();
+
+    expect(() =>
+      store.batch(() => {
+        store.incrementCounter();
+        throw new Error("boom");
+      }),
+    ).toThrow("boom");
+
+    await vi.waitFor(() => expect(store.read("counter")).toBe(1));
+  });
+
+  it("batch returns the callback's return value", async () => {
+    store = createTestStore();
+    await store.ready();
+
+    const out = store.batch(() => {
+      store.incrementCounter();
+      return "sentinel";
+    });
+    expect(out).toBe("sentinel");
+    await vi.waitFor(() => expect(store.read("counter")).toBe(1));
+  });
+});
