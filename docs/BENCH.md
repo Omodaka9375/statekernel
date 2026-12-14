@@ -18,7 +18,81 @@
 >   further from the backpressure path.
 > - Runs 1-6 numbers below predate these changes and are not comparable.
 
-## Latest runs - 2026-12-12 (JS kernel, default config: undo ON, Chrome)
+## Latest runs - 2026-12-14 (JS kernel, undo OFF, Chrome 158, `--js-flags="--expose-gc"`, fresh profile)
+
+Run 7. First run with forced GC (B3 `forceGC()` actually works now) and the
+2026-12-14 methodology changes (B1b, MessageChannel drain wait, 1024-slot ring).
+Runs 1-6 below are NOT comparable to these numbers.
+
+### Run 7 (3 consecutive runs, all kept)
+
+```json
+[
+  {
+    "b1": { "stateKernel": 0.36, "zustand": 0.18, "redux": 0.215 },
+    "b1b": { "stateKernel": 0.1, "zustand": 0.11, "redux": 0.155 },
+    "b2": { "stateKernel": 2137437.21, "zustand": 226600.65, "redux": 137059.52 },
+    "b3": { "stateKernel": 891.83, "zustand": 394.79, "redux": 6493.18 },
+    "ua": "Chrome/158.0.0.0"
+  },
+  {
+    "b1": { "stateKernel": 0.41, "zustand": 0.135, "redux": 0.165 },
+    "b1b": { "stateKernel": 0.1, "zustand": 0.09, "redux": 0.12 },
+    "b2": { "stateKernel": 2208480.57, "zustand": 229687.05, "redux": 135191.77 },
+    "b3": { "stateKernel": 832.62, "zustand": 349.47, "redux": 5277.9 },
+    "ua": "Chrome/158.0.0.0"
+  },
+  {
+    "b1": { "stateKernel": 0.4, "zustand": 0.095, "redux": 0.15 },
+    "b1b": { "stateKernel": 0.08, "zustand": 0.09, "redux": 0.14 },
+    "b2": { "stateKernel": 2249465.75, "zustand": 232128.97, "redux": 134540.61 },
+    "b3": { "stateKernel": 843.65, "zustand": 401.61, "redux": 11977.6 },
+    "ua": "Chrome/158.0.0.0"
+  }
+]
+```
+
+| Scenario                        | StateKernel       | Zustand        | Redux            | Winner      |
+| ------------------------------- | ----------------- | -------------- | ---------------- | ----------- |
+| B1: 10k subs on 1 field (ms)    | 0.36 - 0.41       | 0.10 - 0.18    | 0.15 - 0.22      | Zustand     |
+| B1b: 10k subs / 10 fields (ms) | 0.08 - 0.10       | 0.09 - 0.11    | 0.12 - 0.16      | ~tie SK/Z   |
+| B2: 100k mutations (ops/s)      | **2,137,437 - 2,249,466** | 226,601 - 232,129 | 134,541 - 137,060 | **StateKernel (9.6x)** |
+| B3: heap peak over 10k ops (KB) | 832 - 892         | **349 - 402**   | 5,278 - 11,978   | Zustand     |
+
+### Run 7 verdicts
+
+- **B2: StateKernel wins by ~9.6x over Zustand, ~16x over Redux.** The 2026-12-14
+  fixes (1024-slot ring + MessageChannel drain wait removing Chrome's 4ms
+  `setTimeout(0)` clamp) unlocked the kernel's real burst throughput: the send
+  loop sustains fire-and-forget writes and the worker consumes simple
+  INCREMENT_COUNTER ops at ~0.45 us/op. The end-of-bench `waitForDrain(0)`
+  confirms the kernel actually applied all 100k ops; this is consumed
+  throughput, not just send-loop time. This is a scenario win, not a fluke:
+  all three runs agree within 5%.
+- **B1: Zustand wins.** StateKernel's 0.36-0.41 ms includes the worker
+  round-trip by design (mutation -> kernel apply -> log drain -> notify);
+  Zustand notifies synchronously. Cost of the architecture, stable across
+  runs 1-7.
+- **B1b: statistical tie StateKernel/Zustand, both beat Redux.** Honest
+  reading: Zustand runs all 10k selector comparisons per change (only ~1k
+  callbacks fire, but the comparisons cost), StateKernel dispatches only the
+  mutated field's 1k callbacks. The costs roughly cancel at this subscriber
+  count. B1b does NOT show the blowout originally hoped for.
+- **B3: Zustand wins under forced GC** (349-402 KB vs SK 832-892 KB). SK's
+  number is fixed overhead (worker + SAB + bookkeeping; the 1 MiB SAB is
+  responsible for most of it), with ~0 B per mutation; Redux allocates
+  ~37 B+/op of real garbage (5-12 MB peak, wildly unstable because the
+  forced-GC window changes what the sampler catches). Note runs 1-6's
+  "Zustand 1198 KB" was an artifact of no forced GC letting garbage
+  accumulate into the baseline; with clean baselines Zustand is honest
+  at ~350-400 KB.
+- **Overall scorecard vs the 2026-12-12 targets: 1 win, 1 tie, 2 losses**
+  (B2 win, B1b tie, B1 loss, B3 loss). The B2 win is the architectural
+  headline: a dedicated worker consuming a shared-memory ring beats both
+  libraries' main-thread dispatch by an order of magnitude when the workload
+  is mutation-heavy.
+
+## Historical runs - 2026-12-12 (JS kernel, default config: undo ON, Chrome)
 
 ### Run 1
 
